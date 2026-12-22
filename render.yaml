@@ -1,0 +1,14 @@
+# Publicação na Render (plano gratuito) com banco na Neon (plano gratuito).
+services:
+  - type: web
+    name: quites
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build
+    startCommand: node dist/server.js
+    healthCheckPath: /api/health
+    envVars:
+      - { key: NODE_ENV, value: production }
+      - { key: NODE_VERSION, value: "22" }
+      - { key: DATABASE_URL, sync: false }
+      - { key: APP_SECRET, generateValue: true }
