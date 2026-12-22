@@ -58,7 +58,8 @@ export function load(k: string, path: string): Promise<void> {
       if (c?.data && !mem.get(k)?.fresh) set(k, { data: c.data, at: c.at });
     }
     try { await put(k, await api('GET', path)); }
-    catch (e: any) { set(k, { loading: false, error: e.message, status: e.status, fresh: false, ...(e.status === 404 || e.status === 403 ? { data: undefined } : {}) }); }
+    catch (e: any) { set(k, { loading: false, error: e.message, status: e.status, fresh: false, ...([403, 404, 410].includes(e.status) ? { data: undefined } : {}) });
+      if ([403, 404, 410].includes(e.status)) await safe(async () => { await (await idb()).delete('cache', k); }, undefined); }
   })().finally(() => inflight.delete(k));
   inflight.set(k, p);
   return p;
@@ -116,6 +117,7 @@ export function startPulse() {
     try {
       const p = await api('GET', '/pulse'); let changed = false;
       for (const [id, rev] of Object.entries(p.revs)) { const g = peek<any>('g:' + id); if (g && g.rev !== rev) { changed = true; void loadGroup(id); } }
+      for (const [k, v] of mem) if (k.startsWith('g:') && v.data && !(k.slice(2) in p.revs)) { changed = true; void loadGroup(k.slice(2)); } // excluído por alguém
       const h = peek<any>('home'); if (changed || (h && (h.groups.length !== Object.keys(p.revs).length || h.groups.some((g: any) => g.rev !== p.revs[g.id])))) void loadHome();
       const me = peek<any>('me'); if (me && me.unread !== p.unread) { void put('me', { ...me, unread: p.unread }); }
       if (queue.some((x) => x.state === 'local')) void syncNow();

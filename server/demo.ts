@@ -4,6 +4,7 @@ import { CATEGORIES } from '../shared/catalog.ts';
 import { expenseObligations, postExpense } from './ledger.ts';
 import { audit, cleanCode, J, makeCrypto, newCode, uid } from './core.ts';
 import type { DB } from './db.ts';
+import { eraseGroups } from './erase.ts';
 
 export async function createDemo(db: DB, secret: string) {
   if ((await db.q('SELECT 1 FROM users WHERE is_demo LIMIT 1')).length) throw new Error('A demonstração já existe. Rode a limpeza antes de criar de novo.');
@@ -42,14 +43,7 @@ export async function clearDemo(db: DB) {
     // Um grupo só entra na limpeza se foi criado na demonstração E ninguém real entrou nele.
     const [mix] = await t.q('SELECT count(*)::int AS n FROM members m JOIN groups g ON g.id=m.group_id JOIN users u ON u.id=m.user_id WHERE g.is_demo<>u.is_demo');
     if (mix.n) throw new Error('Há pessoas reais em grupos de demonstração (ou o contrário). Nada foi apagado.');
-    await t.q(`SELECT set_config('quites.limpeza_demo','sim',true)`);
-    const G = 'IN (SELECT id FROM groups WHERE is_demo)', U = 'IN (SELECT id FROM users WHERE is_demo)';
-    for (const x of ['assistant_messages', 'notifications', 'audit', 'estimates', 'conversions', 'plans', 'checklist_items', 'shopping_items', 'budget_lines']) await t.q(`DELETE FROM ${x} WHERE group_id ${G}`);
-    await t.q(`DELETE FROM proposal_approvals WHERE proposal_id IN (SELECT id FROM proposals WHERE group_id ${G})`);
-    for (const x of ['proposals', 'payments', 'ledger']) await t.q(`DELETE FROM ${x} WHERE group_id ${G}`);
-    await t.q(`DELETE FROM expense_shares WHERE expense_id IN (SELECT id FROM expenses WHERE group_id ${G})`);
-    for (const x of ['expenses', 'attachments', 'subgroups', 'categories', 'invites', 'members']) await t.q(`DELETE FROM ${x} WHERE group_id ${G}`);
-    const n = (await t.q('DELETE FROM groups WHERE is_demo RETURNING id')).length;
+    const n = await eraseGroups(t, (await t.q('SELECT id FROM groups WHERE is_demo')).map((r) => r.id)), U = 'IN (SELECT id FROM users WHERE is_demo)';
     for (const x of ['notifications', 'push_subs', 'sessions']) await t.q(`DELETE FROM ${x} WHERE user_id ${U}`);
     return { groups: n, users: (await t.q('DELETE FROM users WHERE is_demo RETURNING id')).length };
   });

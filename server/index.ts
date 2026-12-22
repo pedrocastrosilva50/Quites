@@ -6,6 +6,7 @@ import { serve } from '@hono/node-server';
 import * as webpush from 'web-push';
 import { createApp, type AppOptions } from './app.ts';
 import { clearDemo, createDemo } from './demo.ts';
+import { purgeDeleted } from './erase.ts';
 import { migrate, openDb, type DB } from './db.ts';
 
 const env = process.env, prod = env.NODE_ENV === 'production', root = resolve(env.QUITES_ROOT ?? process.cwd()), dataDir = resolve(env.DATA_DIR ?? join(root, 'data'));
@@ -73,7 +74,7 @@ async function main() {
     console.log(`Banco: ${db.kind === 'postgres' ? 'Postgres externo' : 'embutido em ' + join(dataDir, 'banco')}`);
     console.log(`Assistente: ${env.ANTHROPIC_API_KEY ? 'ativado' : 'desativado (sem ANTHROPIC_API_KEY); simulador manual disponível'}\n`);
   });
-  const job = () => reminders().catch((e) => console.error('[lembretes]', e.code ?? e.name));
+  const job = async () => { await reminders().catch((e) => console.error('[lembretes]', e.code ?? e.name)); await purgeDeleted(db).catch((e) => console.error('[limpeza]', e.code ?? e.name)); };
   setTimeout(job, 20_000).unref(); setInterval(job, 3 * 3600_000).unref();
   const stop = () => { server.close(); db.close().finally(() => process.exit(0)); setTimeout(() => process.exit(0), 4000).unref(); };
   process.on('SIGTERM', stop); process.on('SIGINT', stop);

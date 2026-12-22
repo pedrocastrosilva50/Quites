@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { cid, Device, equal, group, newApp, PNG, SECRET } from './helpers.ts';
 import { parsePix } from '../shared/pix.ts';
 import { clearDemo, createDemo } from '../server/demo.ts';
+import { purgeDeleted } from '../server/erase.ts';
 
 let app: any, db: any, reminders: any;
 beforeAll(async () => { ({ app, db, reminders } = await newApp()); });
@@ -319,6 +320,43 @@ describe('T11: Pix, comprovante, cobrança, encerramento e PDF', () => {
     await b.ok('POST', '/push', { endpoint: 'https://fcm.googleapis.com/fcm/send/abc', keys: { p256dh: 'a', auth: 'b' } });
     await G.exp(a, { cents: 1000, split: equal(a, b) }); await new Promise((r) => setTimeout(r, 50));
     expect(sent).toEqual([['https://fcm.googleapis.com/fcm/send/abc', 'Ana lançou R$ 10,00']]);
+  });
+});
+
+describe('excluir e arquivar', () => {
+  it('só administrador exclui, só sem despesas; some para todos e pode voltar', async () => {
+    const G = await group(app, ['Ana', 'Bia']), [a, b] = G.ds;
+    await G.exp(a, { cents: 1000, split: equal(a, b) });
+    expect((await b.call('DELETE', G.path)).status).toBe(403); expect((await a.call('DELETE', G.path)).body).toMatchObject({ error: 'tem_despesas', count: 1 });
+    const e = (await G.snap()).expenses[0]; await a.ok('POST', `${G.path}/expenses/${e.id}/cancel`, { version: 1 });
+    await a.ok('DELETE', G.path);
+    for (const d of [a, b]) { expect((await d.ok('GET', '/home')).groups).toEqual([]); expect((await d.call('GET', G.path)).body.error).toBe('grupo_excluido'); expect((await d.ok('GET', '/pulse')).revs).toEqual({}); }
+    expect((await G.exp(a, { cents: 1, split: equal(a) })).status).toBe(410); expect((await new Device(app).call('GET', '/invites/' + G.token)).status).toBe(410);
+    expect((await b.ok('GET', '/notifications'))[0].title).toBe('Ana excluiu o grupo Grupo de teste');
+    expect((await b.ok('GET', '/home')).trash).toEqual([]); expect((await b.call('POST', `${G.path}/restore`, {})).status).toBe(403);
+    expect((await a.ok('GET', '/home')).trash).toHaveLength(1); await a.ok('POST', `${G.path}/restore`, {}); expect((await b.ok('GET', '/home')).groups).toHaveLength(1);
+  });
+  it('o grupo de teste do roteiro: abatimento, pagamento, outra pessoa removida, despesas canceladas', async () => {
+    const x = await opposite(), pr = await x.propose(); await x.aug.ok('POST', `${x.path}/proposals/${pr.body.id}/aprovar`);
+    const p = await x.pay(x.ped, x.aug, 10000); expect((await x.aug.call('DELETE', x.path)).status).toBe(409); await x.aug.ok('POST', `${x.path}/payments/${p.body.id}/confirmar`, {});
+    for (const d of [x.ped, x.ter]) await x.aug.ok('PATCH', `${x.path}/members/${d.id}`, { active: false });
+    expect((await x.aug.call('POST', `${x.path}/leave`, {})).body.error).toBe('sozinho');
+    for (const e of (await x.snap()).expenses) await x.aug.ok('POST', `${x.path}/expenses/${e.id}/cancel`, { version: e.version });
+    expect(await x.bal()).toEqual([0, 10000]); // os R$ 100 pagos viram devolução
+    await x.aug.ok('DELETE', x.path); expect((await x.aug.ok('GET', '/home')).debts).toEqual([]);
+    expect((await x.ped.ok('GET', '/notifications'))[0].body).toContain('Você tem valor em aberto'); expect((await x.ter.ok('GET', '/home')).trash).toEqual([]);
+    await x.ped.ok('POST', `${x.path}/restore`, {}); expect(await x.bal()).toEqual([0, 10000]); // quem tem dinheiro em jogo recupera tudo
+  });
+  it('depois de 30 dias apaga de vez, e só o que foi excluído', async () => {
+    const G = await group(app, ['Ana']), K = await group(app, ['Bia']); await G.ds[0].ok('DELETE', G.path);
+    expect(await purgeDeleted(db)).toBe(0); await db.q(`UPDATE groups SET deleted_at=now()-interval '31 days' WHERE id=$1`, [G.id]); expect(await purgeDeleted(db)).toBe(1);
+    expect(await db.q('SELECT 1 FROM members WHERE group_id=$1', [G.id])).toEqual([]); expect((await K.snap()).id).toBe(K.id); await expect(db.q('DELETE FROM ledger')).rejects.toThrow();
+  });
+  it('arquivar vale só para quem arquivou, exige contas acertadas e volta se surgir dívida', async () => {
+    const G = await group(app, ['Ana', 'Bia']), [a, b] = G.ds, home = async (d: Device) => (await d.ok('GET', '/home')).groups[0].archived;
+    await b.ok('POST', `${G.path}/archive`, { archived: true }); expect([await home(a), await home(b)]).toEqual([false, true]);
+    await G.exp(a, { cents: 1000, split: equal(a, b) }); expect(await home(b)).toBe(false);
+    expect((await b.call('POST', `${G.path}/archive`, { archived: true })).body.error).toBe('pendencias');
   });
 });
 

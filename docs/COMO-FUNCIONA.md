@@ -26,6 +26,12 @@ Um guia para ler o código sem precisar ler tudo.
 
 **Sem internet.** O lançamento vai para o IndexedDB do aparelho com um identificador próprio. Ao reconectar, o app envia. Se o mesmo identificador chegar duas vezes, o servidor devolve o lançamento que já existe. Edições, pagamentos e aprovações exigem conexão.
 
+**Guia de instalação.** `src/install.tsx` identifica o aparelho e mostra o passo a passo uma vez. No Android, usa o aviso do navegador para instalar com um botão. No iPhone, que não permite isso, mostra o caminho. Como o iPhone guarda o app instalado separado do Safari, o app instalado pede primeiro o código pessoal, para ninguém virar duas pessoas sem querer.
+
+**Excluir e arquivar.** Arquivar some só da lista de quem arquivou, e o grupo volta sozinho se surgir dívida. Excluir vale para todos: só um administrador pode, e só sem despesas ativas. O grupo fica 30 dias recuperável por administradores e por quem tem valor em aberto. Depois, `server/erase.ts` apaga de vez.
+
+**Atualizações.** Quando há versão nova, o app baixa em segundo plano e recarrega na próxima troca de tela, nunca no meio de um lançamento.
+
 **Dois bancos, o mesmo SQL.** Em casa, o PGlite é um Postgres dentro do Node, sem instalação. Na publicação, um Postgres externo. Os anexos ficam no banco porque a hospedagem gratuita apaga arquivos do disco.
 
 **Leitura de nota no aparelho.** O Tesseract roda no navegador. A foto não vai para nenhum serviço de terceiros. O valor lido é só sugestão.

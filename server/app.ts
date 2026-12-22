@@ -13,6 +13,7 @@ import { ApiError, audit, bad, cleanCode, conflict, forbidden, int, J, limit, ma
 import { answerProposal, createPayment, expenseObligations, openItems, pairState, postExpense, propose, resolvePayment } from './ledger.ts';
 import { cleanEstimate, redact, runAssistant, type AssistantConfig } from './assistant.ts';
 import { buildReport } from './report.ts';
+import { TRASH_DAYS } from './erase.ts';
 
 export interface AppOptions {
   db: DB; secret: string; https?: boolean; proxyHops?: number; assistant?: AssistantConfig;
@@ -122,7 +123,7 @@ export function createApp(o: AppOptions) {
   });
   api.get('/invites/:token', async (c) => {
     await limit(db, `conv:${ip(c)}`, 60, 600);
-    const [i] = await db.q(`SELECT g.id, g.name, g.type, u.name AS by, (i.revoked_at IS NULL AND i.expires_at>now() AND g.status='ativo') AS ok,
+    const [i] = await db.q(`SELECT g.id, g.name, g.type, u.name AS by, (i.revoked_at IS NULL AND i.expires_at>now() AND g.status='ativo' AND g.deleted_at IS NULL) AS ok,
       (SELECT count(*) FROM members m WHERE m.group_id=g.id AND m.active)::int AS people FROM invites i JOIN groups g ON g.id=i.group_id JOIN users u ON u.id=i.created_by WHERE i.token=$1`, [c.req.param('token')]);
     if (!i || !i.ok) throw new ApiError(410, 'convite', 'Este convite não vale mais. Peça um link novo a quem administra o grupo.');
     return c.json({ group: { name: i.name, type: i.type, people: i.people }, by: i.by });
@@ -178,29 +179,34 @@ export function createApp(o: AppOptions) {
   });
   api.delete('/me/pix', async (c) => { await db.q('UPDATE users SET pix_enc=NULL WHERE id=$1', [c.get('user').id]); return c.json({ ok: true }); });
 
+  /** Quem pode trazer de volta: administradores e qualquer pessoa com valor em aberto no grupo. */
+  const CAN_RESTORE = `((m.role='admin' AND m.active) OR EXISTS (SELECT 1 FROM ledger l WHERE l.group_id=m.group_id AND (l.debtor=m.user_id OR l.creditor=m.user_id) GROUP BY l.debtor,l.creditor HAVING sum(l.cents)<>0))`;
   api.get('/home', async (c) => {
     const me = c.get('user').id;
-    const groups = await db.q(`SELECT g.id,g.name,g.type,g.status,g.rev,g.start_date,g.end_date,g.is_demo,m.role,m.active,
+    const groups = await db.q(`SELECT g.id,g.name,g.type,g.status,g.rev,g.start_date,g.end_date,g.is_demo,m.role,m.active,m.archived,
       (SELECT count(*) FROM members x WHERE x.group_id=g.id AND x.active)::int AS people,
       (SELECT coalesce(sum(CASE WHEN kind='despesa' THEN cents ELSE -cents END),0) FROM expenses e WHERE e.group_id=g.id AND status='ativa')::int AS spent
-      FROM members m JOIN groups g ON g.id=m.group_id WHERE m.user_id=$1 ORDER BY (g.status='quitado'), g.created_at DESC`, [me]);
+      FROM members m JOIN groups g ON g.id=m.group_id WHERE m.user_id=$1 AND g.deleted_at IS NULL ORDER BY (g.status='quitado'), g.created_at DESC`, [me]);
     const debts = await db.q(`SELECT l.group_id AS "groupId", l.debtor, l.creditor, sum(l.cents)::int AS cents, ud.name AS "debtorName", uc.name AS "creditorName",
       (SELECT coalesce(sum(p.cents),0) FROM payments p WHERE p.group_id=l.group_id AND p.debtor=l.debtor AND p.creditor=l.creditor AND p.status='aguardando')::int AS pending
-      FROM ledger l JOIN users ud ON ud.id=l.debtor JOIN users uc ON uc.id=l.creditor WHERE l.debtor=$1 OR l.creditor=$1
+      FROM ledger l JOIN groups g ON g.id=l.group_id AND g.deleted_at IS NULL JOIN users ud ON ud.id=l.debtor JOIN users uc ON uc.id=l.creditor WHERE l.debtor=$1 OR l.creditor=$1
       GROUP BY l.group_id,l.debtor,l.creditor,ud.name,uc.name HAVING sum(l.cents)<>0`, [me]);
-    return c.json({ groups, debts });
+    const trash = await db.q(`SELECT g.id, g.name, g.deleted_at AS "deletedAt", u.name AS "by" FROM members m JOIN groups g ON g.id=m.group_id JOIN users u ON u.id=g.deleted_by WHERE m.user_id=$1 AND g.deleted_at IS NOT NULL AND ${CAN_RESTORE} ORDER BY g.deleted_at DESC`, [me]);
+    // Arquivado com dinheiro em aberto volta para a lista sozinho.
+    return c.json({ groups: groups.map((g) => ({ ...g, archived: g.archived && !debts.some((d) => d.groupId === g.id) })), debts, trash });
   });
   api.get('/pulse', async (c) => {
     const me = c.get('user').id;
-    const r = await db.q('SELECT g.id, g.rev FROM members m JOIN groups g ON g.id=m.group_id WHERE m.user_id=$1', [me]);
+    const r = await db.q('SELECT g.id, g.rev FROM members m JOIN groups g ON g.id=m.group_id WHERE m.user_id=$1 AND g.deleted_at IS NULL', [me]);
     const [n] = await db.q('SELECT count(*)::int AS n FROM notifications WHERE user_id=$1 AND read_at IS NULL', [me]);
     return c.json({ revs: Object.fromEntries(r.map((x) => [x.id, x.rev])), unread: n.n });
   });
 
   // ---------- acesso ao grupo ----------
   async function member(t: Q, gid: string, me: string) {
-    const [m] = await t.q('SELECT * FROM members WHERE group_id=$1 AND user_id=$2', [gid, me]);
+    const [m] = await t.q('SELECT m.*, g.deleted_at FROM members m JOIN groups g ON g.id=m.group_id WHERE m.group_id=$1 AND m.user_id=$2', [gid, me]);
     if (!m) throw notFound('Grupo não encontrado.');
+    if (m.deleted_at) throw new ApiError(410, 'grupo_excluido', 'Este grupo foi excluído.');
     return m;
   }
   /** Toda escrita passa por aqui: trava o grupo, confere quem é a pessoa e o que ela pode. */
@@ -266,7 +272,7 @@ export function createApp(o: AppOptions) {
       .map((p): Row => (p.debtor === me || p.creditor === me ? p : { ...p, proofId: null, note: '', reason: '' }));
     let proposals: Row[] = await db.q(`SELECT p.id, p.a, p.b, p.owed_ab AS "owedAB", p.owed_ba AS "owedBA", p.cents, p.status, p.reason, p.created_at AS "createdAt", p.resolved_at AS "resolvedAt",
       (SELECT jsonb_agg(jsonb_build_object('userId',x.user_id,'at',x.at) ORDER BY x.at) FROM proposal_approvals x WHERE x.proposal_id=p.id) AS approvals FROM proposals p WHERE group_id=$1 ORDER BY created_at DESC`, [gid]);
-    const base = { id: g.id, name: g.name, type: g.type, startDate: g.start_date, endDate: g.end_date, status: g.status, features: g.features, rev: g.rev, demo: g.is_demo, myRole: m.role, active: m.active, canAdd: m.can_add || m.role === 'admin', canEditOwn: m.can_edit_own || m.role === 'admin' };
+    const base = { id: g.id, name: g.name, type: g.type, startDate: g.start_date, endDate: g.end_date, status: g.status, features: g.features, rev: g.rev, demo: g.is_demo, myRole: m.role, active: m.active, archived: m.archived, canAdd: m.can_add || m.role === 'admin', canEditOwn: m.can_edit_own || m.role === 'admin' };
     const categories = await db.q('SELECT id, slug, name, active FROM categories WHERE group_id=$1 ORDER BY pos', [gid]);
     if (!m.active) { // quem saiu só enxerga o que é seu
       const mine = (d: string, cr2: string) => d === me || cr2 === me;
@@ -364,7 +370,7 @@ export function createApp(o: AppOptions) {
     const u = c.get('user'), push: PushJob[] = [];
     await limit(db, `ent:${u.id}`, 20, 3600);
     const gid = await db.tx(async (t) => {
-      const [i] = await t.q(`SELECT i.id, i.group_id FROM invites i WHERE i.token=$1 AND i.revoked_at IS NULL AND i.expires_at>now()`, [c.req.param('token')]);
+      const [i] = await t.q(`SELECT i.id, i.group_id FROM invites i JOIN groups g ON g.id=i.group_id AND g.deleted_at IS NULL WHERE i.token=$1 AND i.revoked_at IS NULL AND i.expires_at>now()`, [c.req.param('token')]);
       if (!i) throw new ApiError(410, 'convite', 'Este convite não vale mais. Peça um link novo.');
       const [g] = await t.q('SELECT * FROM groups WHERE id=$1 FOR UPDATE', [i.group_id]);
       const [m] = await t.q('SELECT * FROM members WHERE group_id=$1 AND user_id=$2', [g.id, u.id]);
@@ -401,10 +407,56 @@ export function createApp(o: AppOptions) {
   });
   api.post('/groups/:gid/leave', async (c) => {
     await mutate(c, 'membro', async ({ t, g, me, m }) => {
+      if ((await activeIds(t, g.id)).length === 1) throw conflict('sozinho', 'Só você está no grupo. Em vez de sair, exclua ou arquive.');
       if (m.role === 'admin' && !(await t.q(`SELECT 1 FROM members WHERE group_id=$1 AND role='admin' AND active AND user_id<>$2`, [g.id, me])).length) throw conflict('ultimo_admin', 'Antes de sair, torne outra pessoa administradora.');
       await t.q(`UPDATE members SET active=false, role='membro', left_at=now() WHERE group_id=$1 AND user_id=$2`, [g.id, me]);
       await audit(t, g.id, me, 'membro_saiu', 'membro', me, { active: true }, { active: false });
     }, { closedOk: true });
+    return ok(c);
+  });
+  api.post('/groups/:gid/archive', async (c) => {
+    const b = await body(c);
+    await mutate(c, 'parte', async ({ t, g, me }) => {
+      if (b.archived) {
+        const s = await openItems(t, g.id);
+        if (s.debts.some((d) => d.debtor === me || d.creditor === me)) throw conflict('pendencias', 'Você ainda tem valores em aberto neste grupo. Acerte antes de arquivar.');
+      }
+      await t.q('UPDATE members SET archived=$3 WHERE group_id=$1 AND user_id=$2', [g.id, me, !!b.archived]);
+    }, { closedOk: true });
+    return ok(c);
+  });
+  /**
+   * Excluir vale para todo mundo, então só um administrador pode e só sem despesas ativas.
+   * O grupo fica 30 dias recuperável. Quem ainda tiver valor em aberto é avisado e pode trazê-lo de volta.
+   */
+  api.delete('/groups/:gid', async (c) => {
+    await mutate(c, 'admin', async ({ t, g, me, name, push }) => {
+      const [n] = await t.q(`SELECT count(*)::int AS n FROM expenses WHERE group_id=$1 AND status='ativa'`, [g.id]);
+      if (n.n) throw conflict('tem_despesas', 'Este grupo tem despesas. Para excluir um teste, cancele as despesas antes. Um grupo de verdade pode ser quitado e arquivado.', { count: n.n });
+      const s = await openItems(t, g.id);
+      if (s.payments) throw conflict('pagamento_pendente', 'Há um pagamento aguardando confirmação. Resolva antes de excluir.');
+      await t.q('UPDATE groups SET deleted_at=now(), deleted_by=$2 WHERE id=$1', [g.id, me]);
+      await t.q('DELETE FROM notifications WHERE group_id=$1', [g.id]);
+      await audit(t, g.id, me, 'grupo_excluido', 'grupo', g.id, null, { dividas: s.debts.length });
+      const owed = new Set(s.debts.flatMap((d) => [d.debtor, d.creditor]));
+      for (const u of new Set([...(await activeIds(t, g.id)), ...owed])) if (u !== me) await notify(t, push, [u], null, { type: 'grupo', title: `${name} excluiu o grupo ${g.name}`,
+        body: owed.has(u) ? `Você tem valor em aberto nele. Se não concorda, traga o grupo de volta na tela inicial em até ${TRASH_DAYS} dias.` : 'Ele não tinha despesas ativas.', link: '/', dedupe: `exc:${g.id}:${g.rev}` });
+    }, { closedOk: true });
+    return ok(c);
+  });
+  api.post('/groups/:gid/restore', async (c) => {
+    const gid = c.req.param('gid'), u = c.get('user'), push: PushJob[] = [];
+    await db.tx(async (t) => {
+      const [g] = await t.q('SELECT * FROM groups WHERE id=$1 FOR UPDATE', [gid]);
+      const [m] = await t.q('SELECT user_id FROM members WHERE group_id=$1 AND user_id=$2', [gid, u.id]);
+      if (!g || !m) throw notFound('Grupo não encontrado.');
+      if (!g.deleted_at) return;
+      if (!(await t.q(`SELECT 1 FROM members m WHERE m.group_id=$1 AND m.user_id=$2 AND ${CAN_RESTORE}`, [gid, u.id])).length) throw forbidden('Só administradores ou quem tem valor em aberto podem trazer o grupo de volta.');
+      await t.q('UPDATE groups SET deleted_at=NULL, deleted_by=NULL, rev=rev+1 WHERE id=$1', [gid]);
+      await audit(t, gid, u.id, 'grupo_restaurado', 'grupo', gid, null, null);
+      await notify(t, push, (await activeIds(t, gid)).filter((x) => x !== u.id), gid, { type: 'grupo', title: `${u.name} trouxe de volta o grupo ${g.name}`, body: 'Ele está na sua lista de novo.', link: `/g/${gid}`, dedupe: `volta:${gid}:${g.rev}` });
+    });
+    flush(push).catch(() => {});
     return ok(c);
   });
   api.post('/groups/:gid/subgroups', async (c) => {
@@ -457,7 +509,7 @@ export function createApp(o: AppOptions) {
   });
   api.get('/attachments/:id', async (c) => {
     const me = c.get('user').id, id = c.req.param('id');
-    const [a] = await db.q('SELECT a.id,a.group_id,a.owner_id,a.kind,a.mime,m.active FROM attachments a JOIN members m ON m.group_id=a.group_id AND m.user_id=$2 WHERE a.id=$1', [id, me]);
+    const [a] = await db.q('SELECT a.id,a.group_id,a.owner_id,a.kind,a.mime,m.active FROM attachments a JOIN groups g ON g.id=a.group_id AND g.deleted_at IS NULL JOIN members m ON m.group_id=a.group_id AND m.user_id=$2 WHERE a.id=$1', [id, me]);
     let allow = !!a && a.owner_id === me;
     if (a && a.kind === 'comprovante') allow = (await db.q('SELECT 1 FROM payments WHERE proof_id=$1 AND (debtor=$2 OR creditor=$2)', [id, me])).length > 0;
     else if (a && !allow) allow = (await db.q('SELECT 1 FROM expenses e WHERE e.attachment_id=$1 AND ($3 OR e.payer_id=$2 OR EXISTS (SELECT 1 FROM expense_shares s WHERE s.expense_id=e.id AND s.user_id=$2))', [id, me, a.active])).length > 0;
@@ -859,7 +911,7 @@ export function createApp(o: AppOptions) {
   /** Lembrete semanal de dívida aberta há mais de 3 dias. A chave por semana impede repetição. */
   async function reminders(onlyUser?: string) {
     const rows = await db.q(`SELECT l.group_id, g.name, l.debtor, l.creditor, uc.name AS cname, sum(l.cents)::int - (SELECT coalesce(sum(p.cents),0) FROM payments p WHERE p.group_id=l.group_id AND p.debtor=l.debtor AND p.creditor=l.creditor AND p.status='aguardando')::int AS free
-      FROM ledger l JOIN groups g ON g.id=l.group_id JOIN users ud ON ud.id=l.debtor JOIN users uc ON uc.id=l.creditor
+      FROM ledger l JOIN groups g ON g.id=l.group_id AND g.deleted_at IS NULL JOIN users ud ON ud.id=l.debtor JOIN users uc ON uc.id=l.creditor
       WHERE ud.reminders AND ($1::text IS NULL OR l.debtor=$1) GROUP BY l.group_id,g.name,l.debtor,l.creditor,uc.name
       HAVING sum(l.cents)>0 AND min(l.created_at) < now() - interval '3 days' LIMIT 2000`, [onlyUser ?? null]);
     const week = Math.floor((Date.now() / 86400000 + 3) / 7), push: PushJob[] = [];

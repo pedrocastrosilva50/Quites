@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import { Bell, ChevronRight, CircleUserRound, Plus, Share2, ShieldCheck, Users } from 'lucide-react';
-import { api, clearCache, load, loadHome, loadMe, put, useData, useEntry, useOnline, useQueue, wipe } from './data.ts';
+import { Bell, ChevronDown, ChevronRight, CircleUserRound, Plus, Share2, ShieldCheck, Smartphone, Users } from 'lucide-react';
+import { api, clearCache, dequeue, load, loadHome, loadMe, put, useData, useEntry, useOnline, useQueue, wipe } from './data.ts';
 import { brl, Btn, Chip, DateIn, CopyBtn, Empty, go, Head, Link, Mark, Note, Section, Select, Sheet, Skeleton, Switch, Text, toast, useAct } from './ui.tsx';
+import { InstallSheet, isInstalled, isPhone } from './install.tsx';
 import { totals } from './group.ts';
 import { CATEGORIES, FEATURES, GROUP_TYPES, PRESETS, type Feature, type GroupType } from '../shared/catalog.ts';
 import { br, brTime } from '../shared/dates.ts';
@@ -16,7 +17,7 @@ export function CodeSheet({ code, onClose, renewed }: { code: string; onClose: (
 }
 export function Entry({ token }: { token?: string }) {
   const me = useEntry<any>('me').data;
-  const [mode, setMode] = useState<'novo' | 'codigo'>('novo'), [name, setName] = useState(''), [code, setCode] = useState(''), [fresh, setFresh] = useState<string | null>(null), [next, setNext] = useState('/');
+  const [mode, setMode] = useState<'novo' | 'codigo'>(() => (isInstalled() ? 'codigo' : 'novo')), [name, setName] = useState(''), [code, setCode] = useState(''), [fresh, setFresh] = useState<string | null>(null), [next, setNext] = useState('/');
   const [inv, setInv] = useState<any>(null), [invErr, setInvErr] = useState(''), a = useAct();
   useEffect(() => { if (token) api('GET', '/invites/' + token).then(setInv, (e) => setInvErr(e.message)); }, [token]);
   const join = async () => (token && !invErr ? '/g/' + (await api('POST', `/invites/${token}/join`, {})).id : '/');
@@ -33,10 +34,11 @@ export function Entry({ token }: { token?: string }) {
       {invErr && <Note kind="warn">{invErr}</Note>}
       {me ? <>{inv && <Btn kind="main" busy={a.busy} onClick={enter}>Entrar como {me.name}</Btn>}<Btn onClick={() => go('/', true)}>Ir para meus grupos</Btn></>
         : <form className="stack" onSubmit={submit}>
+          {isInstalled() && mode === 'codigo' && <Note><b>Já usava o Quites no navegador?</b><br />Entre com seu código pessoal para continuar com os mesmos grupos. Entrar com o nome cria uma pessoa nova.</Note>}
           {mode === 'novo' ? <Text label="Seu nome" hint="É assim que o grupo vai ver você." value={name} onChange={setName} autoComplete="given-name" maxLength={40} required />
             : <Text label="Seu código pessoal" value={code} onChange={setCode} autoComplete="off" autoCapitalize="characters" spellCheck={false} placeholder="XXXX-XXXX-XXXX-XXXX-XXXX" required />}
           <Btn kind="main" type="submit" busy={a.busy}>{mode === 'codigo' ? 'Abrir minha conta' : inv ? 'Entrar no grupo' : 'Começar'}</Btn>
-          <Btn kind="text" onClick={() => { a.clear(); setMode(mode === 'novo' ? 'codigo' : 'novo'); }}>{mode === 'novo' ? 'Já tenho um código' : 'Entrar com meu nome'}</Btn>
+          <Btn kind="text" onClick={() => { a.clear(); setMode(mode === 'novo' ? 'codigo' : 'novo'); }}>{mode === 'novo' ? 'Já tenho um código' : isInstalled() ? 'É minha primeira vez' : 'Entrar com meu nome'}</Btn>
         </form>}
       {a.msg}
       {!token && !me && <p className="hint">Recebeu um convite? Abra o link que mandaram para você.</p>}
@@ -64,19 +66,22 @@ export function StaleNote({ at, error }: { at?: number; error?: string }) {
 export function Home() {
   const me = useEntry<any>('me').data, h = useData<any>('home', '/home'), q = useQueue(), [k, setK] = useState<null | 'devo' | 'receber' | 'saldo'>(null);
   if (!me) return null;
-  const t = h.data ? totals(h.data.debts, me.id) : null, groups = h.data?.groups ?? [];
+  const t = h.data ? totals(h.data.debts, me.id) : null, every = h.data?.groups ?? [], groups = every.filter((g: any) => !g.archived), old = every.filter((g: any) => g.archived), trash = h.data?.trash ?? [], a = useAct(), stuck = q.find((x) => x.state === 'erro' || x.state === 'revisar'), lost = stuck && h.data && !every.some((g: any) => g.id === stuck.groupId);
+  const row = (g: any) => { const x = totals(h.data.debts.filter((d: any) => d.groupId === g.id), me.id); return <Link key={g.id} to={'/g/' + g.id} className="item"><span className="cat"><Users size={19} aria-hidden /></span><span className="grow"><b>{g.name}</b><small>{g.active ? `${g.people} ${g.people === 1 ? 'pessoa' : 'pessoas'}, ${brl(g.spent)} gastos` : 'Você saiu deste grupo'}</small>{g.status !== 'ativo' && <span className={'tag ' + (g.status === 'quitado' ? 'ok' : '')}>{g.status === 'quitado' ? 'Quitado' : 'Em acerto final'}</span>}</span>
+            <span className="val">{x.owe > 0 && <span><small>Devo</small><b>{brl(x.owe)}</b></span>}{x.get > 0 && <span><small>A receber</small><b className="green">{brl(x.get)}</b></span>}{!x.owe && !x.get && <small>Sem dívidas</small>}</span></Link>; };
   return <main id="conteudo" tabIndex={-1}><TopBar me={me} />
     <div className="stack-s" style={{ marginTop: 8 }}><StaleNote at={h.at} error={h.data ? h.error : undefined} />
-      {q.some((x) => x.state === 'erro' || x.state === 'revisar') && <Note kind="warn" action={<Btn onClick={() => go('/g/' + q.find((x) => x.state !== 'local')!.groupId)}>Ver</Btn>}>Um lançamento feito sem internet precisa da sua revisão.</Note>}
+      {stuck && (lost ? <Note kind="warn" action={<Btn onClick={() => dequeue(stuck.clientId)}>Descartar</Btn>}>"{stuck.body.description}", lançado sem internet, é de um grupo que não existe mais.</Note> : <Note kind="warn" action={<Btn onClick={() => go('/g/' + stuck.groupId)}>Ver</Btn>}>Um lançamento feito sem internet precisa da sua revisão.</Note>)}
       {!me.pix && t && t.get > 0 && <Note action={<Btn onClick={() => go('/perfil')}>Cadastrar</Btn>}>Cadastre seu Pix para receber.</Note>}</div>
     {!h.data ? (h.error ? <Note kind="warn" action={<Btn onClick={h.reload}>Tentar de novo</Btn>}>{h.error}</Note> : <Skeleton />) : <>
-      {groups.length > 0 && <><Equals owe={t!.owe} get={t!.get} to={setK} />
+      {every.length > 0 && <><Equals owe={t!.owe} get={t!.get} to={setK} />
         <button className="net" onClick={() => setK('saldo')} data-testid="saldo"><span>Saldo líquido<small style={{ display: 'block' }}>O que sobra se tudo for acertado</small></span><b>{signed(t!.net)}</b></button></>}
       <Section title="Meus grupos" action={groups.length > 0 && <Link to="/novo" className="link"><Plus size={18} aria-hidden />Novo grupo</Link>}>
         {!groups.length ? <Empty title="Nenhum grupo ainda" action={<Btn kind="main" onClick={() => go('/novo')}><Plus size={18} aria-hidden />Criar grupo</Btn>}>Crie um grupo e mande o convite. Se alguém já criou, abra o link que mandaram para você.</Empty>
-          : <div className="list">{groups.map((g: any) => { const x = totals(h.data.debts.filter((d: any) => d.groupId === g.id), me.id); return <Link key={g.id} to={'/g/' + g.id} className="item"><span className="cat"><Users size={19} aria-hidden /></span><span className="grow"><b>{g.name}</b><small>{g.active ? `${g.people} ${g.people === 1 ? 'pessoa' : 'pessoas'}, ${brl(g.spent)} gastos` : 'Você saiu deste grupo'}</small>{g.status !== 'ativo' && <span className={'tag ' + (g.status === 'quitado' ? 'ok' : '')}>{g.status === 'quitado' ? 'Quitado' : 'Em acerto final'}</span>}</span>
-            <span className="val">{x.owe > 0 && <span><small>Devo</small><b>{brl(x.owe)}</b></span>}{x.get > 0 && <span><small>A receber</small><b className="green">{brl(x.get)}</b></span>}{!x.owe && !x.get && <small>Sem dívidas</small>}</span></Link>; })}</div>}
-      </Section></>}
+          : <div className="list">{groups.map(row)}</div>}
+      </Section>
+      {old.length > 0 && <details style={{ marginTop: 20 }}><summary>Arquivados ({old.length}) <ChevronDown size={18} aria-hidden /></summary><div className="list">{old.map(row)}</div></details>}
+      {trash.length > 0 && <details style={{ marginTop: 8 }}><summary>Excluídos ({trash.length}) <ChevronDown size={18} aria-hidden /></summary><p className="mute">Somem de vez 30 dias depois da exclusão.</p><div className="list">{trash.map((g: any) => <div className="item" key={g.id}><span className="grow"><b>{g.name}</b><small>Excluído por {g.by} em {br(new Date(g.deletedAt).toISOString())}</small></span><Btn busy={a.busy} onClick={() => a.run(async () => { await api('POST', `/groups/${g.id}/restore`, {}); await loadHome(); toast('Grupo de volta'); })}>Trazer de volta</Btn></div>)}</div>{a.msg}</details>}</>}
     {k && h.data && <Sheet title={{ devo: 'O que devo', receber: 'O que tenho a receber', saldo: 'Saldo líquido' }[k]} onClose={() => setK(null)}>
       {k === 'saldo' && <><p>As dívidas de cada lado continuam abertas até serem pagas ou abatidas. O saldo líquido é só a diferença.</p><dl className="kv"><div><dt>Tenho a receber</dt><dd>{brl(t!.get)}</dd></div><div><dt>Devo</dt><dd>- {brl(t!.owe)}</dd></div><div><dt>Saldo líquido</dt><dd>{signed(t!.net)}</dd></div></dl></>}
       {k !== 'saldo' && (() => { const l = h.data.debts.filter((d: any) => (k === 'devo' ? d.debtor : d.creditor) === me.id); return !l.length ? <Empty title={k === 'devo' ? 'Você não deve nada' : 'Ninguém deve a você'} /> : <div className="list">{l.map((d: any) => <Link key={d.groupId + d.debtor + d.creditor} to={`/g/${d.groupId}/divida/${d.debtor}/${d.creditor}`} className="item"><span className="grow"><b>{k === 'devo' ? d.creditorName : d.debtorName}</b><small>{groups.find((g: any) => g.id === d.groupId)?.name}{d.pending ? `. ${brl(d.pending)} aguardando confirmação` : ''}</small></span><b>{brl(d.cents)}</b><ChevronRight size={18} aria-hidden /></Link>)}</div>; })()}
@@ -122,7 +127,7 @@ export function PixForm({ onDone }: { onDone: () => void }) {
     <p className="hint">Sua chave fica criptografada e só aparece para quem tem valor em aberto com você.</p>{a.msg}<Btn kind="main" type="submit" busy={a.busy}>Salvar Pix</Btn></form>;
 }
 export function Profile() {
-  const me = useEntry<any>('me').data, s = useData<any[]>('sessoes', '/me/sessions'), [name, setName] = useState(me?.name ?? ''), [sheet, setSheet] = useState<null | 'pix' | 'cod' | 'sair'>(null), [code, setCode] = useState(''), [end, setEnd] = useState(true), a = useAct(), q = useQueue();
+  const me = useEntry<any>('me').data, s = useData<any[]>('sessoes', '/me/sessions'), [name, setName] = useState(me?.name ?? ''), [sheet, setSheet] = useState<null | 'pix' | 'cod' | 'sair' | 'inst'>(null), [code, setCode] = useState(''), [end, setEnd] = useState(true), a = useAct(), q = useQueue();
   const [tema, setTema] = useState(() => document.documentElement.dataset.tema ?? 'sistema'), [push, setPush] = useState<'on' | 'off' | 'no' | 'neg'>('off');
   const can = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
   useEffect(() => { void (async () => { if (!can) return setPush('no'); if (Notification.permission === 'denied') return setPush('neg'); const r = await navigator.serviceWorker.getRegistration(); if (!r) return setPush('no'); setPush((await r.pushManager.getSubscription()) ? 'on' : 'off'); })(); }, []);
@@ -138,12 +143,14 @@ export function Profile() {
   return <main id="conteudo" tabIndex={-1}><Head title="Meu perfil" /><div className="cols"><div>
     <form className="row" style={{ alignItems: 'end' }} onSubmit={(e) => { e.preventDefault(); void a.run(async () => { await api('PATCH', '/me', { name }); await loadMe(); toast('Nome salvo'); }); }}><div className="grow"><Text label="Nome" value={name} onChange={setName} maxLength={40} required /></div><Btn type="submit" disabled={!name.trim() || name === me.name}>Salvar</Btn></form>
     <Section title="Pix para receber">{me.pix ? <div className="box"><dl className="kv"><div><dt>Chave</dt><dd>{me.pix.masked}</dd></div><div><dt>Titular</dt><dd>{me.pix.name}</dd></div><div><dt>Cidade</dt><dd>{me.pix.city}</dd></div></dl><div className="wrap"><Btn onClick={() => setSheet('pix')}>Alterar</Btn><Btn kind="text" onClick={() => a.run(async () => { await api('DELETE', '/me/pix'); await loadMe(); })}>Remover</Btn></div></div> : <Empty title="Sem Pix cadastrado" action={<Btn kind="main" onClick={() => setSheet('pix')}>Cadastrar Pix</Btn>}>Com ele, quem deve a você recebe o QR Code e o Copia e Cola com o valor certo.</Empty>}</Section>
+    {isPhone && !isInstalled() && <Section title="App no celular"><p className="mute" style={{ marginBottom: 12 }}>Coloque o Quites na tela inicial e abra com um toque.</p><Btn onClick={() => setSheet('inst')}><Smartphone size={18} aria-hidden />Ver como instalar</Btn></Section>}
     <Section title="Aparência"><div className="seg" role="group" aria-label="Tema">{[['sistema', 'Do aparelho'], ['claro', 'Claro'], ['escuro', 'Escuro']].map(([k, l]) => <button key={k} aria-pressed={tema === k} onClick={() => theme(k)}>{l}</button>)}</div></Section></div><div>
     <Section title="Avisos"><Switch label="Lembretes de pagamento" hint="No máximo um por semana para cada dívida aberta" on={me.reminders} onChange={(v) => a.run(async () => { await api('PATCH', '/me', { reminders: v }); await loadMe(); })} />
       {push === 'no' || !me.push ? <p className="hint" style={{ marginTop: 12 }}>Este navegador não recebe avisos no aparelho. No iPhone, instale o app na tela de início. Os avisos continuam na central do app.</p> : push === 'neg' ? <p className="hint" style={{ marginTop: 12 }}>Os avisos estão bloqueados nas permissões do navegador para este site.</p> : <Switch label="Avisos neste aparelho" hint="Mesmo com o app fechado" on={push === 'on'} onChange={toggle} />}</Section>
     <Section title="Acesso"><p className="mute" style={{ marginBottom: 12 }}>Para entrar em outro aparelho, use seu código pessoal{me.codeAt ? `, gerado em ${br(new Date(me.codeAt).toISOString())}` : ''}.</p><Btn onClick={() => setSheet('cod')}><ShieldCheck size={18} aria-hidden />Gerar novo código</Btn>
       <div className="list" style={{ marginTop: 12 }}>{s.data?.map((x) => <div key={x.id} className="item"><span className="grow"><b>{/iPhone|iPad/.test(x.device) ? 'iPhone ou iPad' : /Android/.test(x.device) ? 'Android' : /Windows/.test(x.device) ? 'Windows' : /Mac/.test(x.device) ? 'Mac' : 'Outro aparelho'}{x.current ? ' (este)' : ''}</b><small>Último uso em {brTime(x.seen_at)}</small></span>{!x.current && <Btn onClick={() => a.run(async () => { await api('DELETE', '/me/sessions/' + x.id); await s.reload(); })}>Encerrar</Btn>}</div>)}</div>
       <Btn kind="text" onClick={() => setSheet('sair')}>Sair deste aparelho</Btn></Section>{a.msg}</div></div>
+    {sheet === 'inst' && <InstallSheet onClose={() => setSheet(null)} />}
     {sheet === 'pix' && <Sheet title="Pix para receber" onClose={() => setSheet(null)}><PixForm onDone={() => setSheet(null)} /></Sheet>}
     {sheet === 'cod' && !code && <Sheet title="Gerar novo código?" onClose={() => setSheet(null)} foot={<Btn kind="main" busy={a.busy} onClick={() => a.run(async () => { const r = await api('POST', '/me/code', { endOthers: end }); setCode(r.code); await loadMe(); await s.reload(); })}>Gerar código</Btn>}><p>O código atual para de funcionar na hora.</p><Switch label="Sair dos outros aparelhos" hint="Recomendado se alguém viu seu código" on={end} onChange={setEnd} />{a.msg}</Sheet>}
     {code && <CodeSheet renewed code={code} onClose={() => { setCode(''); setSheet(null); }} />}

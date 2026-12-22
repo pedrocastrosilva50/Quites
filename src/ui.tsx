@@ -5,7 +5,10 @@ import { isDate } from '../shared/dates.ts';
 
 // ---------- navegação ----------
 const listeners = new Set<() => void>();
-export function go(to: string, replace = false) { if (to !== location.pathname + location.search) history[replace ? 'replaceState' : 'pushState'](null, '', to); listeners.forEach((f) => f()); scrollTo(0, 0); }
+let stale = false;
+/** Há uma versão nova do app. Recarrega na próxima troca de tela, nunca no meio de um formulário. */
+export const updateReady = () => { stale = true; if (location.pathname === '/' && !document.querySelector('dialog[open]')) location.reload(); };
+export function go(to: string, replace = false) { if (to !== location.pathname + location.search) history[replace ? 'replaceState' : 'pushState'](null, '', to); if (stale && !/\/nova|\/editar/.test(to)) return location.reload(); listeners.forEach((f) => f()); scrollTo(0, 0); }
 export const back = (fallback: string) => (history.length > 1 && document.referrer !== '' || depth > 0 ? history.back() : go(fallback, true));
 let depth = 0;
 export function usePath() {
