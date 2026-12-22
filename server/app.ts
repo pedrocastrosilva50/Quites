@@ -19,7 +19,7 @@ export interface AppOptions {
   db: DB; secret: string; https?: boolean; proxyHops?: number; assistant?: AssistantConfig;
   push?: { publicKey: string; send: (sub: Row, payload: string) => Promise<'ok' | 'gone' | 'erro'> };
 }
-type Env = { Variables: { user: Row; sid: string } };
+type Env = { Variables: { user: Row; sid: string; lim: string | null } };
 type C = Context<Env>;
 type Mut = { t: Q; g: Row; m: Row; me: string; name: string; push: PushJob[]; admin: boolean };
 const DAY = 86400;
@@ -66,10 +66,10 @@ export function createApp(o: AppOptions) {
     if (!b || typeof b !== 'object' || Array.isArray(b)) throw bad('Pedido inválido.');
     return b;
   }
-  async function startSession(c: C, t: Q, userId: string) {
+  async function startSession(c: C, t: Q, userId: string, link?: { id: string; group: string }) {
     const token = newToken();
-    await t.q(`INSERT INTO sessions(id,user_id,token_hash,device,expires_at) VALUES ($1,$2,$3,$4,now()+interval '180 days')`,
-      [uid(), userId, sha(token), (c.req.header('user-agent') ?? '').slice(0, 160)]);
+    await t.q(`INSERT INTO sessions(id,user_id,token_hash,device,expires_at,reconnect_id,scope_group,limited_until) VALUES ($1,$2,$3,$4,now()+interval '180 days',$5,$6,CASE WHEN $5::text IS NULL THEN NULL ELSE now()+interval '24 hours' END)`,
+      [uid(), userId, sha(token), (c.req.header('user-agent') ?? '').slice(0, 160), link?.id ?? null, link?.group ?? null]);
     setCookie(c, COOKIE, token, { httpOnly: true, sameSite: 'Lax', secure: !!o.https, path: '/', maxAge: 180 * DAY });
   }
 
@@ -129,25 +129,68 @@ export function createApp(o: AppOptions) {
     return c.json({ group: { name: i.name, type: i.type, people: i.people }, by: i.by });
   });
 
+  // ---------- link de reconexão ----------
+  const LINK = `SELECT r.*, g.name AS group_name, u.name AS who, a.name AS by_name FROM reconnects r JOIN groups g ON g.id=r.group_id AND g.deleted_at IS NULL JOIN users u ON u.id=r.user_id JOIN users a ON a.id=r.created_by
+    WHERE r.token_hash=$1 AND r.used_at IS NULL AND r.revoked_at IS NULL AND r.expires_at>now() AND (u.reconnect_blocked_until IS NULL OR u.reconnect_blocked_until<now())`;
+  const deadLink = () => new ApiError(410, 'link', 'Este link já foi usado ou venceu. Peça outro a quem administra o grupo.');
+  api.get('/reconnect/:token', async (c) => {
+    await limit(db, `volta:${ip(c)}`, 30, 600);
+    const [r] = await db.q(LINK, [sha(c.req.param('token'))]);
+    if (!r) throw deadLink();
+    return c.json({ name: r.who, group: r.group_name, by: r.by_name });
+  });
+  api.post('/reconnect/:token', async (c) => {
+    await limit(db, `volta:${ip(c)}`, 30, 600);
+    const push: PushJob[] = [];
+    const out = await db.tx(async (t) => {
+      const [r] = await t.q(LINK + ' FOR UPDATE OF r', [sha(c.req.param('token'))]);
+      if (!r) throw deadLink();
+      await t.q('UPDATE reconnects SET used_at=now() WHERE id=$1', [r.id]);
+      await startSession(c, t, r.user_id, { id: r.id, group: r.group_id });
+      await audit(t, r.group_id, r.user_id, 'conta_reconectada', 'membro', r.user_id, null, { link_de: r.created_by });
+      // Todos os grupos da pessoa ficam sabendo: ninguém troca de aparelho às escondidas.
+      const mates = await t.q(`SELECT m.group_id, m.user_id FROM members m JOIN members x ON x.group_id=m.group_id AND x.user_id=$1 AND x.active JOIN groups g ON g.id=m.group_id AND g.deleted_at IS NULL WHERE m.active AND m.user_id<>$1`, [r.user_id]);
+      for (const m of mates) await notify(t, push, [m.user_id], m.group_id, { type: 'grupo', title: `${r.who} entrou em um aparelho novo`, body: `Com um link criado por ${r.by_name}. Se parecer estranho, fale com ${r.who}.`, link: `/g/${m.group_id}`, dedupe: `reco:${r.id}` });
+      await notify(t, push, [r.user_id], r.group_id, { type: 'grupo', title: 'Sua conta entrou em um aparelho novo', body: `Pelo link que ${r.by_name} criou. Se não foi você, bloqueie na tela inicial.`, link: '/', dedupe: `reco:${r.id}` });
+      return { group: r.group_id, name: r.who };
+    });
+    flush(push).catch(() => {});
+    return c.json(out);
+  });
+
   // ---------- sessão obrigatória daqui em diante ----------
   api.use('*', async (c, next) => {
     const tok = getCookie(c, COOKIE);
-    const [s] = tok ? await db.q(`SELECT s.id AS sid, s.seen_at, u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>now()`, [sha(tok)]) : [];
+    const [s] = tok ? await db.q(`SELECT s.id AS sid, s.seen_at, s.limited_until, CASE WHEN s.limited_until>now() THEN s.scope_group END AS lim, u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>now()`, [sha(tok)]) : [];
     if (!s) throw new ApiError(401, 'sem_sessao', 'Entre com seu nome ou com seu código.');
     if (Date.now() - new Date(s.seen_at).getTime() > 3600_000) {
       await db.q(`UPDATE sessions SET seen_at=now(), expires_at=now()+interval '180 days' WHERE id=$1`, [s.sid]);
       setCookie(c, COOKIE, tok!, { httpOnly: true, sameSite: 'Lax', secure: !!o.https, path: '/', maxAge: 180 * DAY });
     }
-    c.set('user', s); c.set('sid', s.sid);
+    c.set('user', s); c.set('sid', s.sid); c.set('lim', s.lim ?? null);
+    if (s.lim && !allowedWhileLimited(c.req.method, new URL(c.req.url).pathname.slice(4), s.lim)) throw new ApiError(403, 'conta_em_espera', 'Sua conta voltou por um link há pouco. Por segurança, isto libera 24 horas depois da entrada.', { until: s.limited_until });
     if (c.req.method !== 'GET') await limit(db, `mut:${s.id}`, 240, 60);
     await next();
   });
 
+  /** Lista do que PODE nas primeiras 24 horas. O que não está aqui fica bloqueado, inclusive rotas futuras. */
+  function allowedWhileLimited(method: string, path: string, gid: string) {
+    if (method === 'GET' && /^\/(me|home|pulse|notifications|attachments\/[^/]+)$/.test(path)) return true;
+    if (method === 'POST' && /^\/(logout|notifications\/read)$/.test(path)) return true;
+    if (!path.startsWith(`/groups/${gid}`)) return false;
+    const p = path.slice(8 + gid.length);
+    if (method === 'GET') return /^(\/(history|assistant|pix\/[^/]+))?$/.test(p);
+    if (method === 'POST') return /^\/(attachments|expenses|payments|shopping|checklist|plans|charge|assistant)$|^\/payments\/[^/]+\/cancelar$|^\/proposals\/[^/]+\/(recusar|cancelar)$/.test(p);
+    return false;
+  }
   const pixOf = (u: Row) => (u.pix_enc ? JSON.parse(cr.dec(u.pix_enc)) : null);
   api.get('/me', async (c) => {
-    const u = c.get('user'), p = pixOf(u);
+    const u = c.get('user'), p = c.get('lim') ? null : pixOf(u);
+    const [rc] = c.get('lim') ? [] : await db.q(`SELECT r.id, r.used_at AS "usedAt", r.created_at AS "createdAt", a.name AS by, g.name AS "group" FROM reconnects r JOIN users a ON a.id=r.created_by JOIN groups g ON g.id=r.group_id
+      WHERE r.user_id=$1 AND r.acked_at IS NULL AND r.revoked_at IS NULL AND r.created_at>now()-interval '7 days' AND (r.used_at IS NOT NULL OR r.expires_at>now()) AND r.id IS DISTINCT FROM (SELECT reconnect_id FROM sessions WHERE id=$2) ORDER BY r.created_at DESC LIMIT 1`, [u.id, c.get('sid')]);
+    const [own] = await db.q('SELECT reconnect_id IS NOT NULL AND created_at > $2::timestamptz AS x FROM sessions WHERE id=$1', [c.get('sid'), u.code_at]);
     const [n] = await db.q('SELECT count(*)::int AS n FROM notifications WHERE user_id=$1 AND read_at IS NULL', [u.id]);
-    return c.json({ id: u.id, name: u.name, codeAt: u.code_at, reminders: u.reminders, unread: n.n, demo: u.is_demo,
+    return c.json({ id: u.id, name: u.name, codeAt: u.code_at, reminders: u.reminders, unread: n.n, demo: u.is_demo, limitedUntil: c.get('lim') ? u.limited_until : null, needsCode: !c.get('lim') && !!own?.x, reconnect: rc ?? null,
       pix: p && { ...p, masked: maskKey(p.type, p.key) }, push: o.push?.publicKey ?? null });
   });
   api.patch('/me', async (c) => {
@@ -166,6 +209,23 @@ export function createApp(o: AppOptions) {
     });
     return c.json({ code });
   });
+  /** "Não fui eu": derruba quem entrou pelo link e impede novos links por 30 dias. */
+  api.post('/me/reconnect/:action', async (c) => {
+    const u = c.get('user'), push: PushJob[] = [];
+    if (c.req.param('action') === 'ok') { await db.q('UPDATE reconnects SET acked_at=now() WHERE user_id=$1 AND acked_at IS NULL', [u.id]); return c.json({ ok: true }); }
+    if (c.req.param('action') !== 'bloquear') throw notFound();
+    await db.tx(async (t) => {
+      const rs = await t.q('UPDATE reconnects SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL AND acked_at IS NULL RETURNING id, group_id', [u.id]);
+      await t.q('DELETE FROM sessions WHERE user_id=$1 AND reconnect_id = ANY($2::text[]) AND id<>$3', [u.id, rs.map((r) => r.id), c.get('sid')]);
+      await t.q(`UPDATE users SET reconnect_blocked_until=now()+interval '30 days' WHERE id=$1`, [u.id]);
+      for (const g of new Set(rs.map((r) => r.group_id as string))) {
+        await audit(t, g, u.id, 'reconexao_bloqueada', 'membro', u.id, null, null);
+        await notify(t, push, (await activeIds(t, g)).filter((x) => x !== u.id), g, { type: 'grupo', title: `${u.name} bloqueou um link de reconexão`, body: 'O pedido não partiu dessa pessoa. O acesso pelo link foi encerrado.', link: `/g/${g}`, dedupe: `reco-bloq:${rs[0].id}` });
+      }
+    });
+    flush(push).catch(() => {});
+    return c.json({ ok: true });
+  });
   api.get('/me/sessions', async (c) => c.json(await db.q('SELECT id, device, created_at, seen_at, id=$2 AS current FROM sessions WHERE user_id=$1 AND expires_at>now() ORDER BY seen_at DESC LIMIT 30', [c.get('user').id, c.get('sid')])));
   api.delete('/me/sessions/:id', async (c) => { await db.q('DELETE FROM sessions WHERE id=$1 AND user_id=$2', [c.req.param('id'), c.get('user').id]); return c.json({ ok: true }); });
   api.post('/logout', async (c) => { await db.q('DELETE FROM sessions WHERE id=$1', [c.get('sid')]); deleteCookie(c, COOKIE, { path: '/' }); return c.json({ ok: true }); });
@@ -182,22 +242,22 @@ export function createApp(o: AppOptions) {
   /** Quem pode trazer de volta: administradores e qualquer pessoa com valor em aberto no grupo. */
   const CAN_RESTORE = `((m.role='admin' AND m.active) OR EXISTS (SELECT 1 FROM ledger l WHERE l.group_id=m.group_id AND (l.debtor=m.user_id OR l.creditor=m.user_id) GROUP BY l.debtor,l.creditor HAVING sum(l.cents)<>0))`;
   api.get('/home', async (c) => {
-    const me = c.get('user').id;
+    const me = c.get('user').id, lim = c.get('lim');
     const groups = await db.q(`SELECT g.id,g.name,g.type,g.status,g.rev,g.start_date,g.end_date,g.is_demo,m.role,m.active,m.archived,
       (SELECT count(*) FROM members x WHERE x.group_id=g.id AND x.active)::int AS people,
       (SELECT coalesce(sum(CASE WHEN kind='despesa' THEN cents ELSE -cents END),0) FROM expenses e WHERE e.group_id=g.id AND status='ativa')::int AS spent
-      FROM members m JOIN groups g ON g.id=m.group_id WHERE m.user_id=$1 AND g.deleted_at IS NULL ORDER BY (g.status='quitado'), g.created_at DESC`, [me]);
+      FROM members m JOIN groups g ON g.id=m.group_id WHERE m.user_id=$1 AND g.deleted_at IS NULL AND ($2::text IS NULL OR g.id=$2) ORDER BY (g.status='quitado'), g.created_at DESC`, [me, lim]);
     const debts = await db.q(`SELECT l.group_id AS "groupId", l.debtor, l.creditor, sum(l.cents)::int AS cents, ud.name AS "debtorName", uc.name AS "creditorName",
       (SELECT coalesce(sum(p.cents),0) FROM payments p WHERE p.group_id=l.group_id AND p.debtor=l.debtor AND p.creditor=l.creditor AND p.status='aguardando')::int AS pending
-      FROM ledger l JOIN groups g ON g.id=l.group_id AND g.deleted_at IS NULL JOIN users ud ON ud.id=l.debtor JOIN users uc ON uc.id=l.creditor WHERE l.debtor=$1 OR l.creditor=$1
-      GROUP BY l.group_id,l.debtor,l.creditor,ud.name,uc.name HAVING sum(l.cents)<>0`, [me]);
-    const trash = await db.q(`SELECT g.id, g.name, g.deleted_at AS "deletedAt", u.name AS "by" FROM members m JOIN groups g ON g.id=m.group_id JOIN users u ON u.id=g.deleted_by WHERE m.user_id=$1 AND g.deleted_at IS NOT NULL AND ${CAN_RESTORE} ORDER BY g.deleted_at DESC`, [me]);
+      FROM ledger l JOIN groups g ON g.id=l.group_id AND g.deleted_at IS NULL JOIN users ud ON ud.id=l.debtor JOIN users uc ON uc.id=l.creditor WHERE (l.debtor=$1 OR l.creditor=$1) AND ($2::text IS NULL OR l.group_id=$2)
+      GROUP BY l.group_id,l.debtor,l.creditor,ud.name,uc.name HAVING sum(l.cents)<>0`, [me, lim]);
+    const trash = lim ? [] : await db.q(`SELECT g.id, g.name, g.deleted_at AS "deletedAt", u.name AS "by" FROM members m JOIN groups g ON g.id=m.group_id JOIN users u ON u.id=g.deleted_by WHERE m.user_id=$1 AND g.deleted_at IS NOT NULL AND ${CAN_RESTORE} ORDER BY g.deleted_at DESC`, [me]);
     // Arquivado com dinheiro em aberto volta para a lista sozinho.
     return c.json({ groups: groups.map((g) => ({ ...g, archived: g.archived && !debts.some((d) => d.groupId === g.id) })), debts, trash });
   });
   api.get('/pulse', async (c) => {
     const me = c.get('user').id;
-    const r = await db.q('SELECT g.id, g.rev FROM members m JOIN groups g ON g.id=m.group_id WHERE m.user_id=$1 AND g.deleted_at IS NULL', [me]);
+    const r = await db.q('SELECT g.id, g.rev FROM members m JOIN groups g ON g.id=m.group_id WHERE m.user_id=$1 AND g.deleted_at IS NULL AND ($2::text IS NULL OR g.id=$2)', [me, c.get('lim')]);
     const [n] = await db.q('SELECT count(*)::int AS n FROM notifications WHERE user_id=$1 AND read_at IS NULL', [me]);
     return c.json({ revs: Object.fromEntries(r.map((x) => [x.id, x.rev])), unread: n.n });
   });
@@ -219,7 +279,7 @@ export function createApp(o: AppOptions) {
       if (need !== 'parte' && !m.active) throw forbidden('Você não faz mais parte deste grupo. Ainda pode acertar suas contas.');
       if (need === 'admin' && m.role !== 'admin') throw forbidden('Só administradores podem mudar isso.');
       if (g.status === 'quitado' && !opt.closedOk) throw conflict('grupo_quitado', 'Este grupo está quitado. Um administrador pode reabrir.');
-      const out = await fn({ t, g, m, me: u.id, name: u.name, push, admin: m.role === 'admin' && m.active });
+      const out = await fn({ t, g, m, me: u.id, name: u.name, push, admin: m.role === 'admin' && m.active && !c.get('lim') });
       await t.q('UPDATE groups SET rev=rev+1 WHERE id=$1', [gid]);
       return out;
     });
@@ -405,6 +465,23 @@ export function createApp(o: AppOptions) {
     });
     return ok(c);
   });
+  api.post('/groups/:gid/members/:uid/reconnect', async (c) => {
+    const target = c.req.param('uid');
+    await limit(db, `reco:${c.get('user').id}`, 10, DAY, 'Você já criou muitos links hoje. Tente amanhã.');
+    const r = await mutate(c, 'admin', async ({ t, g, me, name, push }) => {
+      if (target === me) throw bad('Para a sua própria conta, gere um código novo no seu perfil.');
+      await member(t, g.id, target);
+      const [u] = await t.q('SELECT name, reconnect_blocked_until > now() AS blocked FROM users WHERE id=$1', [target]);
+      if (u.blocked) throw conflict('bloqueado', `${u.name} bloqueou links de reconexão. Falem pessoalmente.`);
+      await t.q('UPDATE reconnects SET revoked_at=now() WHERE group_id=$1 AND user_id=$2 AND used_at IS NULL AND revoked_at IS NULL', [g.id, target]);
+      const id = uid(), token = newToken();
+      await t.q(`INSERT INTO reconnects(id,group_id,user_id,token_hash,created_by,expires_at) VALUES ($1,$2,$3,$4,$5,now()+interval '2 hours')`, [id, g.id, target, sha(token), me]);
+      await audit(t, g.id, me, 'link_reconexao', 'membro', target, null, { validade: '2 horas' });
+      await notify(t, push, [target], g.id, { type: 'grupo', title: `${name} criou um link para entrar na sua conta`, body: 'Serve para quem perdeu o código. Se não foi você que pediu, bloqueie na tela inicial.', link: '/', dedupe: `reco-novo:${id}` });
+      return { token };
+    }, { closedOk: true });
+    return c.json(r, 201);
+  });
   api.post('/groups/:gid/leave', async (c) => {
     await mutate(c, 'membro', async ({ t, g, me, m }) => {
       if ((await activeIds(t, g.id)).length === 1) throw conflict('sozinho', 'Só você está no grupo. Em vez de sair, exclua ou arquive.');
@@ -510,6 +587,7 @@ export function createApp(o: AppOptions) {
   api.get('/attachments/:id', async (c) => {
     const me = c.get('user').id, id = c.req.param('id');
     const [a] = await db.q('SELECT a.id,a.group_id,a.owner_id,a.kind,a.mime,m.active FROM attachments a JOIN groups g ON g.id=a.group_id AND g.deleted_at IS NULL JOIN members m ON m.group_id=a.group_id AND m.user_id=$2 WHERE a.id=$1', [id, me]);
+    if (a && c.get('lim') && (a.group_id !== c.get('lim') || a.kind === 'comprovante')) throw notFound('Arquivo não encontrado.');
     let allow = !!a && a.owner_id === me;
     if (a && a.kind === 'comprovante') allow = (await db.q('SELECT 1 FROM payments WHERE proof_id=$1 AND (debtor=$2 OR creditor=$2)', [id, me])).length > 0;
     else if (a && !allow) allow = (await db.q('SELECT 1 FROM expenses e WHERE e.attachment_id=$1 AND ($3 OR e.payer_id=$2 OR EXISTS (SELECT 1 FROM expense_shares s WHERE s.expense_id=e.id AND s.user_id=$2))', [id, me, a.active])).length > 0;
@@ -891,7 +969,7 @@ export function createApp(o: AppOptions) {
   });
 
   // ---------- avisos ----------
-  api.get('/notifications', async (c) => { await reminders(c.get('user').id); return c.json(await db.q(`SELECT n.id::int AS id, n.type, n.title, n.body, n.link, n.read_at AS "readAt", n.created_at AS "createdAt", g.name AS "groupName" FROM notifications n LEFT JOIN groups g ON g.id=n.group_id WHERE n.user_id=$1 ORDER BY n.id DESC LIMIT 80`, [c.get('user').id])); });
+  api.get('/notifications', async (c) => { await reminders(c.get('user').id); return c.json(await db.q(`SELECT n.id::int AS id, n.type, n.title, n.body, n.link, n.read_at AS "readAt", n.created_at AS "createdAt", g.name AS "groupName" FROM notifications n LEFT JOIN groups g ON g.id=n.group_id WHERE n.user_id=$1 AND ($2::text IS NULL OR n.group_id=$2) ORDER BY n.id DESC LIMIT 80`, [c.get('user').id, c.get('lim')])); });
   api.post('/notifications/read', async (c) => {
     const b = await body(c);
     if (b.id) await db.q('UPDATE notifications SET read_at=now() WHERE user_id=$1 AND id=$2 AND read_at IS NULL', [c.get('user').id, int(b.id, 'aviso', 1, 2 ** 31)]);

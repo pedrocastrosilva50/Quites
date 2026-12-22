@@ -1,7 +1,8 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowLeft, CalendarDays, Check, Copy, CloudOff, Info, LoaderCircle, TriangleAlert, X } from 'lucide-react';
 import { parseBRL, centsToInput, brl } from '../shared/money.ts';
 import { isDate } from '../shared/dates.ts';
+import { buzz, calm, slide } from './motion.ts';
 
 // ---------- navegação ----------
 const listeners = new Set<() => void>();
@@ -12,7 +13,8 @@ export function go(to: string, replace = false) { if (to !== location.pathname +
 export const back = (fallback: string) => (history.length > 1 && document.referrer !== '' || depth > 0 ? history.back() : go(fallback, true));
 let depth = 0;
 export function usePath() {
-  const [p, set] = useState(location.pathname);
+  const [p, set] = useState(location.pathname), was = useRef(p);
+  useLayoutEffect(() => { if (was.current !== p) { slide(was.current, p); was.current = p; } }, [p]);
   useEffect(() => { const f = () => { depth++; set(location.pathname); }, b = () => { depth = Math.max(0, depth - 1); set(location.pathname); }; listeners.add(f); addEventListener('popstate', b); return () => { listeners.delete(f); removeEventListener('popstate', b); }; }, []);
   return p;
 }
@@ -84,14 +86,15 @@ export const Section = ({ title, action, children, id }: { title: string; action
 
 /** Painel que sobe no celular e centraliza no computador. Usa <dialog>, então foco e Esc já funcionam. */
 export function Sheet({ title, onClose, children, foot }: { title: string; onClose: () => void; children: ReactNode; foot?: ReactNode }) {
-  const ref = useRef<HTMLDialogElement>(null), id = useId();
+  const ref = useRef<HTMLDialogElement>(null), id = useId(), leaving = useRef(false);
+  const close = () => { if (leaving.current) return; if (calm()) return onClose(); leaving.current = true; ref.current?.classList.add('sai'); setTimeout(() => { leaving.current = false; ref.current?.classList.remove('sai'); onClose(); }, 110); };
   useEffect(() => { const d = ref.current!; if (!d.open) d.showModal(); document.documentElement.classList.add('lock'); return () => { document.documentElement.classList.remove('lock'); }; }, []);
-  return <dialog ref={ref} className="sheet" aria-labelledby={id} onCancel={(e) => { e.preventDefault(); onClose(); }} onClick={(e) => { if (e.target === ref.current) onClose(); }}>
-    <div className="sheet-in"><div className="sheet-h"><h2 id={id}>{title}</h2><button className="icon" aria-label="Fechar" onClick={onClose}><X size={22} aria-hidden /></button></div><div className="sheet-b">{children}</div>{foot && <div className="sheet-f">{foot}</div>}</div></dialog>;
+  return <dialog ref={ref} className="sheet" aria-labelledby={id} onCancel={(e) => { e.preventDefault(); close(); }} onClick={(e) => { if (e.target === ref.current) close(); }}>
+    <div className="sheet-in"><div className="sheet-h"><h2 id={id}>{title}</h2><button className="icon" aria-label="Fechar" onClick={close}><X size={22} aria-hidden /></button></div><div className="sheet-b">{children}</div>{foot && <div className="sheet-f">{foot}</div>}</div></dialog>;
 }
 let toastFn: (s: string) => void = () => {};
 export const toast = (s: string) => toastFn(s);
-export function Toasts() { const [t, set] = useState(''); useEffect(() => { let h: any; toastFn = (s) => { set(s); clearTimeout(h); h = setTimeout(() => set(''), 4000); }; }, []); return <div className="toast" role="status" aria-live="polite">{t && <span>{t}</span>}</div>; }
+export function Toasts() { const [t, set] = useState(''); useEffect(() => { let h: any; toastFn = (s) => { buzz(); set(s); clearTimeout(h); h = setTimeout(() => set(''), 4000); }; }, []); return <div className="toast" role="status" aria-live="polite">{t && <span key={t}>{t}</span>}</div>; }
 export async function copy(s: string, ok = 'Copiado') {
   try { await navigator.clipboard.writeText(s); } catch { const a = document.createElement('textarea'); a.value = s; (document.querySelector('dialog[open]') ?? document.body).append(a); a.select(); document.execCommand('copy'); a.remove(); }
   toast(ok);

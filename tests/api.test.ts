@@ -360,6 +360,42 @@ describe('excluir e arquivar', () => {
   });
 });
 
+describe('link de reconexão', () => {
+  const setup = async () => {
+    const G = await group(app, ['Ana', 'Bia', 'Caio']), [a, b, c] = G.ds; await b.ok('PUT', '/me/pix', { type: 'email', key: 'bia@exemplo.com', name: 'Bia', city: 'Osasco' });
+    const O = await group(app, ['Outro']); await b.ok('POST', `/invites/${O.token}/join`, {});
+    await G.exp(b, { cents: 3000, split: equal(a, b, c) }); await G.exp(a, { cents: 900, split: equal(a, b, c), date: '2026-12-09' });
+    const { token } = await a.ok('POST', `${G.path}/members/${b.id}/reconnect`, {}); return { G, O, a, b, c, token, novo: new Device(app) };
+  };
+  it('devolve a mesma pessoa, uma vez só, e só administrador cria', async () => {
+    const x = await setup(); expect((await x.c.call('POST', `${x.G.path}/members/${x.b.id}/reconnect`, {})).status).toBe(403); expect((await x.a.call('POST', `${x.G.path}/members/${x.a.id}/reconnect`, {})).status).toBe(422);
+    expect(await x.novo.ok('GET', '/reconnect/' + x.token)).toEqual({ name: 'Bia', group: 'Grupo de teste', by: 'Ana' });
+    const rs = await Promise.all([x.novo, new Device(app), new Device(app)].map((d) => d.call('POST', '/reconnect/' + x.token, {}))); expect(rs.map((r) => r.status).sort()).toEqual([200, 410, 410]);
+    expect(JSON.stringify(await db.q('SELECT * FROM reconnects'))).not.toContain(x.token);
+  });
+  it('nas primeiras 24 horas não vira porta de entrada para o resto da conta', async () => {
+    const x = await setup(), n = x.novo; await n.ok('POST', '/reconnect/' + x.token, {}); const me = await n.ok('GET', '/me'); expect(me.id).toBe(x.b.id); expect(me.pix).toBeNull(); expect(me.limitedUntil).toBeTruthy();
+    const h = await n.ok('GET', '/home'); expect(h.groups.map((g: any) => g.id)).toEqual([x.G.id]); expect(Object.keys((await n.ok('GET', '/pulse')).revs)).toEqual([x.G.id]);
+    const p = await x.G.pay(x.c, x.b, 1000);
+    for (const [m, u, b] of [['GET', x.O.path], ['GET', x.O.path + '/history'], ['POST', '/me/code', {}], ['PUT', '/me/pix', { type: 'email', key: 'ladrao@exemplo.com', name: 'X', city: 'Y' }], ['DELETE', '/me/pix'], ['GET', '/me/sessions'], ['PATCH', '/me', { name: 'X' }], ['POST', '/push', {}], ['POST', '/me/reconnect/ok', {}],
+      ['POST', `${x.G.path}/payments/${p.body.id}/confirmar`, {}], ['POST', `${x.G.path}/proposals`, { otherId: x.a.id, iOwe: 300, theyOwe: 1000 }], ['POST', `${x.G.path}/leave`, {}], ['DELETE', x.G.path], ['POST', '/groups', { name: 'x', type: 'outro' }]] as const) expect((await n.call(m, u, b)).body.error, m + u).toBe('conta_em_espera');
+    const proof = (await x.G.snap(x.b)).payments[0].proofId; expect((await n.raw('GET', `/attachments/${proof}`)).status).toBe(404); expect((await x.b.raw('GET', `/attachments/${proof}`)).status).toBe(200);
+    expect((await x.G.exp(n, { payerId: x.b.id, cents: 500, split: equal(x.b), date: '2026-11-11' })).status).toBe(201); expect((await x.G.pay(n, x.a, 300)).status).toBe(201); // o dia a dia funciona
+    await db.q(`UPDATE sessions SET limited_until=now()-interval '1 minute' WHERE user_id=$1 AND reconnect_id IS NOT NULL`, [x.b.id]);
+    expect(await n.ok('GET', '/me')).toMatchObject({ limitedUntil: null, needsCode: true }); expect((await n.ok('GET', '/home')).groups).toHaveLength(2); await n.ok('POST', '/me/code', {}); expect((await n.ok('GET', '/me')).needsCode).toBe(false);
+  });
+  it('a dona avisa que não foi ela: derruba o intruso e trava novos links', async () => {
+    const x = await setup(); expect((await x.b.ok('GET', '/me')).reconnect).toMatchObject({ by: 'Ana', usedAt: null }); await x.novo.ok('POST', '/reconnect/' + x.token, {});
+    expect((await x.b.ok('GET', '/me')).reconnect.usedAt).toBeTruthy(); expect((await x.c.ok('GET', '/notifications'))[0].title).toBe('Bia entrou em um aparelho novo'); expect((await x.O.ds[0].ok('GET', '/notifications'))[0].title).toBe('Bia entrou em um aparelho novo');
+    await x.b.ok('POST', '/me/reconnect/bloquear', {}); expect((await x.novo.call('GET', '/me')).status).toBe(401); expect((await x.b.ok('GET', '/me')).reconnect).toBeNull();
+    expect((await x.a.call('POST', `${x.G.path}/members/${x.b.id}/reconnect`, {})).body.error).toBe('bloqueado'); expect((await x.a.ok('GET', '/notifications'))[0].title).toContain('bloqueou');
+  });
+  it('vence em 2 horas e um link novo cancela o anterior', async () => {
+    const x = await setup(), n = await x.a.ok('POST', `${x.G.path}/members/${x.b.id}/reconnect`, {}); expect((await x.novo.call('POST', '/reconnect/' + x.token, {})).status).toBe(410);
+    await db.q(`UPDATE reconnects SET expires_at=now()-interval '1 second' WHERE user_id=$1`, [x.b.id]); expect((await x.novo.call('POST', '/reconnect/' + n.token, {})).status).toBe(410);
+  });
+});
+
 it('demonstração: cria, entra por código e limpa sem tocar em grupos reais', async () => {
   const G = await group(app, ['Real']), before = (await db.q('SELECT count(*)::int AS n FROM groups'))[0].n;
   const p = await createDemo(db, SECRET), d = new Device(app);

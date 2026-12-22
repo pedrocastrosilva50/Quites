@@ -30,6 +30,12 @@ Um guia para ler o código sem precisar ler tudo.
 
 **Excluir e arquivar.** Arquivar some só da lista de quem arquivou, e o grupo volta sozinho se surgir dívida. Excluir vale para todos: só um administrador pode, e só sem despesas ativas. O grupo fica 30 dias recuperável por administradores e por quem tem valor em aberto. Depois, `server/erase.ts` apaga de vez.
 
+**Link de reconexão.** O administrador cria um link de uso único, que vence em 2 horas. Como ele entrega a conta de alguém, há três travas: a pessoa e os grupos dela são avisados; qualquer aparelho ainda conectado pode bloquear; e nas primeiras 24 horas a sessão nova só vê aquele grupo, sem mexer em Pix, código, comprovantes ou confirmações. A lista do que é permitido está em `allowedWhileLimited`, em `server/app.ts`.
+
+**Compartilhar no Android.** O `share_target` do manifesto faz o Quites aparecer na lista de compartilhar. O arquivo fica no aparelho (`src/sw.js`) até a pessoa escolher a dívida.
+
+**Movimento.** `src/motion.ts` concentra as transições, todas de até 250 ms. Quem pede menos movimento no aparelho não vê nenhuma.
+
 **Atualizações.** Quando há versão nova, o app baixa em segundo plano e recarrega na próxima troca de tela, nunca no meio de um lançamento.
 
 **Dois bancos, o mesmo SQL.** Em casa, o PGlite é um Postgres dentro do Node, sem instalação. Na publicação, um Postgres externo. Os anexos ficam no banco porque a hospedagem gratuita apaga arquivos do disco.
@@ -48,7 +54,8 @@ Um guia para ler o código sem precisar ler tudo.
 
 ## Limites conhecidos
 
-- Quem perder o código pessoal **e** todas as sessões perde o acesso. Não há e-mail para recuperar. Um administrador pode mandar um convite novo, que cria outra identidade.
+- Quem perder o código pessoal **e** todas as sessões depende de um administrador para criar um link de reconexão. Um administrador sozinho no grupo não tem a quem pedir.
+- No link de reconexão, se a pessoa verdadeira não abrir nenhum aparelho antigo em 24 horas, quem entrou passa a ter a conta inteira. O aviso a todos os grupos dela é a defesa que resta.
 - O Quites não sabe se um Pix caiu. Quem recebe confere no banco e confirma.
 - O relatório em PDF usa a fonte Helvetica, que não desenha emojis.
 - Limites por grupo: 60 pessoas e 80 MB de anexos. O plano gratuito da Neon tem 1 GB no total.

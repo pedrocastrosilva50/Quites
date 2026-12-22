@@ -4,9 +4,9 @@ Executados em 22/12/2026, Node 22, Chromium. "Celular" é 390 x 844 com toque; "
 
 | Conjunto | Comando | Resultado |
 |---|---|---|
-| Cálculos e API, banco embutido | `npm test` | 61 de 61 |
-| Cálculos e API, PostgreSQL 16 | `TEST_DATABASE_URL=postgres://... npm test` | 61 de 61 |
-| Interface, build de produção | `npm run test:e2e` | 18 de 18 |
+| Cálculos e API, banco embutido | `npm test` | 65 de 65 |
+| Cálculos e API, PostgreSQL 16 | `TEST_DATABASE_URL=postgres://... npm test` | 65 de 65 |
+| Interface, build de produção | `npm run test:e2e` | 21 de 21 |
 
 | Caso | Tipo | O que foi conferido |
 |---|---|---|
@@ -26,12 +26,14 @@ Também passaram: acessibilidade automática (axe, WCAG 2.2 AA) em 14 telas, nos
 
 ## Ainda sem validação
 
-- **Guia de instalação em aparelhos reais:** testado com o navegador se passando por iPhone (Safari 17 e 26), Instagram no iPhone e Android. O botão Instalar foi testado com o aviso do Android simulado.
 - **Claude de verdade e pesquisa na internet:** exigem chave paga. A qualidade das respostas e dos preços não foi avaliada.
 - **Pagamento Pix em um banco:** o código segue o manual e o exemplo oficial, mas nenhum app de banco foi usado. Faça o primeiro teste com um valor pequeno.
-- **Aviso no aparelho (push):** inscrição, envio e filtro testados com um serviço simulado. A entrega real precisa de https e de um aparelho.
-- **Publicação na Render e na Neon:** os arquivos estão prontos, mas não foram executados nesses serviços.
+- **Compartilhar do Android:** o recebimento foi testado com o service worker real no navegador. A lista de apps do Android e o Nubank não foram testados.
 - **Leitura de notas reais:** papel amassado, sombra e letra apagada devem reduzir o acerto. O valor é sempre editável.
+
+## Conferido pelo Pedro em aparelhos reais
+
+Publicação na Render com a Neon, despesas e acertos entre dois aparelhos, avisos no celular e guia de instalação no iPhone e no Android.
 
 ## Erros encontrados e corrigidos durante os testes
 

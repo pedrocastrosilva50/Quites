@@ -1,8 +1,13 @@
 const V = 'quites-__VERSAO__', FILES = __ARQUIVOS__;
 self.addEventListener('install', (e) => e.waitUntil(caches.open(V).then((c) => c.addAll(FILES)).then(() => self.skipWaiting())));
-self.addEventListener('activate', (e) => e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k.startsWith('quites-') && k !== V && k !== 'quites-ocr').map((k) => caches.delete(k)))).then(() => self.clients.claim())));
+self.addEventListener('activate', (e) => e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k.startsWith('quites-') && k !== V && k !== 'quites-ocr' && k !== 'quites-recebido').map((k) => caches.delete(k)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', (e) => {
   const u = new URL(e.request.url);
+  // Comprovante vindo do "compartilhar" do Android: fica no aparelho e a tela pergunta a qual dívida pertence.
+  if (e.request.method === 'POST' && u.origin === location.origin && u.pathname === '/compartilhar') return e.respondWith((async () => {
+    try { const f = (await e.request.formData()).get('file'); if (f && f.size) await (await caches.open('quites-recebido')).put('/recebido', new Response(f, { headers: { 'content-type': f.type, 'x-nome': encodeURIComponent(f.name || 'comprovante') } })); } catch {}
+    return Response.redirect('/comprovante', 303);
+  })());
   // Dados e anexos nunca passam pelo cache daqui: quem guarda dados é o app, separados por pessoa.
   if (e.request.method !== 'GET' || u.origin !== location.origin || u.pathname.startsWith('/api/')) return;
   if (e.request.mode === 'navigate') return e.respondWith(caches.match('/index.html').then((r) => r || fetch(e.request)));

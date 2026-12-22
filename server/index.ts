@@ -57,6 +57,8 @@ async function main() {
   });
 
   const pub = join(root, 'dist', 'client');
+  // Compartilhar do Android: quem recebe é o app no aparelho (sw.js). Se ele ainda não estiver pronto, o arquivo não é lido nem guardado aqui.
+  app.post('/compartilhar', (c) => c.redirect('/comprovante', 303));
   app.get('*', (c) => {
     let p = decodeURIComponent(new URL(c.req.url).pathname);
     let f = normalize(join(pub, p));

@@ -9,7 +9,7 @@ export async function eraseGroups(t: Q, ids: string[]) {
   await del(`DELETE FROM proposal_approvals WHERE proposal_id IN (SELECT id FROM proposals WHERE ${G})`);
   for (const x of ['proposals', 'payments', 'ledger']) await del(`DELETE FROM ${x} WHERE ${G}`);
   await del(`DELETE FROM expense_shares WHERE expense_id IN (SELECT id FROM expenses WHERE ${G})`);
-  for (const x of ['expenses', 'attachments', 'subgroups', 'categories', 'invites', 'members']) await del(`DELETE FROM ${x} WHERE ${G}`);
+  for (const x of ['expenses', 'attachments', 'subgroups', 'categories', 'invites', 'reconnects', 'members']) await del(`DELETE FROM ${x} WHERE ${G}`);
   return (await del('DELETE FROM groups WHERE id = ANY($1::text[]) RETURNING id')).length;
 }
 export const TRASH_DAYS = 30;

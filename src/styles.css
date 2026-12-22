@@ -33,7 +33,7 @@ main.tabs { padding-bottom: calc(112px + env(safe-area-inset-bottom)); }
 /* botões e campos */
 .btn { min-height: 50px; padding: 0 18px; border-radius: 12px; font-weight: 650; display: inline-flex; align-items: center; justify-content: center; gap: 8px; text-decoration: none; text-align: center; line-height: 1.2; }
 .btn.main { background: var(--green); color: var(--on-green); } .btn.ink { background: var(--ink); color: var(--bg); } .btn.ghost { box-shadow: inset 0 0 0 1.5px var(--edge); } .btn.ghost:hover:not(:disabled) { background: var(--soft); } .btn.text { color: var(--green); padding: 0 10px; } .btn.danger { color: var(--danger); box-shadow: inset 0 0 0 1.5px var(--danger); }
-.btn.full { width: 100%; } .btn:active:not(:disabled) { transform: scale(.985); }
+.btn.full { width: 100%; } .btn:active:not(:disabled) { transform: scale(.97); }
 .field { display: grid; gap: 6px; min-width: 0; } .field label, .lab { font-weight: 600; font-size: .9375rem; }
 input:not([type=checkbox],[type=file],[type=radio]), select, textarea { width: 100%; min-height: 50px; padding: 10px 14px; border-radius: 12px; border: 1.5px solid var(--edge); background: var(--bg); }
 textarea { min-height: 130px; resize: vertical; line-height: 1.45; } input::placeholder, textarea::placeholder { color: var(--mute); opacity: 1; }
@@ -87,6 +87,13 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline-offs
 details > summary { min-height: 48px; display: flex; align-items: center; gap: 8px; font-weight: 600; cursor: pointer; } details > summary::marker { content: ''; } summary::-webkit-details-marker { display: none; } summary > svg { transition: transform .15s; } details[open] > summary > svg { transform: rotate(180deg); }
 .passos { list-style: none; padding: 0; display: grid; } .passo { display: grid; grid-template-columns: 32px 1fr 48px; gap: 12px; align-items: center; min-height: 64px; padding: 8px 0; border-bottom: 1px solid var(--line); } .passo .n { width: 32px; height: 32px; border-radius: 50%; background: var(--ink); color: var(--bg); display: grid; place-items: center; font-weight: 700; } .passo .ic { width: 48px; height: 48px; border-radius: 12px; background: var(--soft); display: grid; place-items: center; } .app-ic { width: 60px; height: 60px; border-radius: 15px; background: var(--soft); display: grid; place-items: center; flex: none; }
 .only-w { display: none; }
+
+/* movimento: curto e só em resposta a um toque */
+.btn, .chip, .icon, .seg button, .seg a, .tabbar a, .side a { transition: background-color .12s, color .12s, box-shadow .12s, transform .1s; } .chip:active, .icon:active, .tabbar a:active, .seg button:active, .seg a:active { transform: scale(.95); }
+.item { transition: background-color .12s; border-radius: 8px; } a.item:active, button.item:not(:disabled):active { background: var(--soft); } .track i { transition: width .25s cubic-bezier(.2,.8,.2,1); } .switch i { transition: background-color .12s; } .equals .b i { transition-duration: .25s; }
+.chip[aria-pressed=true] > svg:first-child { animation: pop .14s ease-out; } details[open] > :not(summary) { animation: desce .15s ease-out; } .toast span { animation: sobe .16s cubic-bezier(.2,.8,.2,1); } .note, .box { animation: surge .14s ease-out; }
+.sheet[open] { animation-duration: .16s; } .sheet::backdrop { animation: surge .14s; } .sheet.sai { animation: baixa .11s ease-in forwards; } .sheet.sai::backdrop { opacity: 0; transition: opacity .11s; }
+@keyframes pop { from { transform: scale(.4); } } @keyframes desce { from { opacity: 0; transform: translateY(-5px); } } @keyframes sobe { from { opacity: 0; transform: translateY(12px); } } @keyframes surge { from { opacity: 0; } } @keyframes baixa { to { opacity: 0; transform: translateY(28px); } }
 
 @media (min-width: 1000px) {
   .shell { display: grid; grid-template-columns: 280px minmax(0, 1fr); } .side { display: flex; flex-direction: column; gap: 4px; position: sticky; top: 0; height: 100dvh; padding: 20px 14px; border-right: 1px solid var(--line); overflow-y: auto; } .side a { min-height: 48px; display: flex; align-items: center; gap: 10px; padding: 0 12px; border-radius: 12px; text-decoration: none; font-weight: 550; } .side a:hover { background: var(--soft); } .side a[aria-current=page] { background: var(--ink); color: var(--bg); } .side .brand { font-size: 1.375rem; font-weight: 700; letter-spacing: -.03em; margin-bottom: 16px; } .side h2 { font-size: .9375rem; color: var(--mute); padding: 16px 12px 4px; } .side .end { margin-top: auto; display: grid; }

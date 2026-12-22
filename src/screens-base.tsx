@@ -1,9 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Bell, ChevronDown, ChevronRight, CircleUserRound, Plus, Share2, ShieldCheck, Smartphone, Users } from 'lucide-react';
 import { api, clearCache, dequeue, load, loadHome, loadMe, put, useData, useEntry, useOnline, useQueue, wipe } from './data.ts';
 import { brl, Btn, Chip, DateIn, CopyBtn, Empty, go, Head, Link, Mark, Note, Section, Select, Sheet, Skeleton, Switch, Text, toast, useAct } from './ui.tsx';
-import { InstallSheet, isInstalled, isPhone } from './install.tsx';
+import { InstallSheet, isApple, isInstalled, isPhone } from './install.tsx';
 import { totals } from './group.ts';
+import { useCount } from './motion.ts';
+import { QR } from './qr.tsx';
+import { clearReceived, received } from './share.ts';
 import { CATEGORIES, FEATURES, GROUP_TYPES, PRESETS, type Feature, type GroupType } from '../shared/catalog.ts';
 import { br, brTime } from '../shared/dates.ts';
 
@@ -21,7 +24,7 @@ export function Entry({ token }: { token?: string }) {
   const [inv, setInv] = useState<any>(null), [invErr, setInvErr] = useState(''), a = useAct();
   useEffect(() => { if (token) api('GET', '/invites/' + token).then(setInv, (e) => setInvErr(e.message)); }, [token]);
   const join = async () => (token && !invErr ? '/g/' + (await api('POST', `/invites/${token}/join`, {})).id : '/');
-  const submit = (e: any) => { e.preventDefault(); void a.run(async () => {
+  const submit = (e: any) => { e.preventDefault(); const back = /voltar\/([\w-]{20,})/.exec(code)?.[1]; if (mode === 'codigo' && back) return go('/voltar/' + back); void a.run(async () => {
     if (mode === 'codigo') { await api('POST', '/recover', { code }); const to = await join(); await clearCache(); await loadMe(); await loadHome(); go(to, true); }
     else { const r = await api('POST', '/session', { name }); await clearCache(); setFresh(r.code); setNext(await join()); }
   }); };
@@ -41,10 +44,45 @@ export function Entry({ token }: { token?: string }) {
           <Btn kind="text" onClick={() => { a.clear(); setMode(mode === 'novo' ? 'codigo' : 'novo'); }}>{mode === 'novo' ? 'Já tenho um código' : isInstalled() ? 'É minha primeira vez' : 'Entrar com meu nome'}</Btn>
         </form>}
       {a.msg}
+      {token && !me && isApple && !isInstalled() && <Note action={<CopyBtn text={location.href} ok="Convite copiado">Copiar</CopyBtn>}><b>Já tem o Quites na tela inicial?</b> Copie o convite, abra o app e toque em Tenho um convite.</Note>}
       {!token && !me && <p className="hint">Recebeu um convite? Abra o link que mandaram para você.</p>}
     </div>
     {fresh && <CodeSheet code={fresh} onClose={() => { void Promise.all([loadMe(), loadHome()]).then(() => go(next, true)); }} />}
   </main>;
+}
+
+/** Volta para a própria conta pelo link que um administrador criou. */
+export function Reconnect({ token }: { token: string }) {
+  const [i, setI] = useState<any>(null), [err, setErr] = useState(''), a = useAct(), me = useEntry<any>('me').data;
+  useEffect(() => { api('GET', '/reconnect/' + token).then(setI, (e) => setErr(e.message)); }, [token]);
+  const enter = () => a.run(async () => { const r = await api('POST', '/reconnect/' + token, {}); await clearCache(); await loadMe(); await loadHome(); toast(`Bem-vindo de volta, ${r.name}`); go('/g/' + r.group, true); });
+  return <main id="conteudo" tabIndex={-1} style={{ maxWidth: 480 }}><div className="row" style={{ margin: '12px 0 40px' }}><Mark size={36} /><b style={{ fontSize: '1.375rem', letterSpacing: '-.03em' }}>Quites</b></div>
+    {err ? <div className="stack"><Note kind="warn">{err}</Note><Btn onClick={() => go('/', true)}>Ir para o início</Btn></div> : !i ? <Skeleton /> : <div className="stack"><h1 className="hero-t">Voltar como {i.name}</h1>
+      <p className="mute" style={{ fontSize: '1.0625rem' }}>{i.by} criou este link para {i.name} recuperar o acesso ao grupo {i.group}. Ele funciona uma vez só.</p>
+      {me && <Note>Neste aparelho você está como {me.name}. Ao continuar, troca para {i.name}.</Note>}
+      {isApple && !isInstalled() && <Note action={<CopyBtn text={location.href} ok="Link copiado">Copiar</CopyBtn>}><b>Usa o Quites pela tela inicial?</b> Copie o link e cole no app, no campo do código. Se entrar por aqui, a conta abre só no navegador.</Note>}
+      <Btn kind="main" busy={a.busy} onClick={enter}>Sou eu, entrar</Btn><p className="hint">Não é {i.name}? Feche esta página. Todos do grupo ficam sabendo quando o link é usado.</p>{a.msg}</div>}</main>;
+}
+function AccountNotes({ me }: { me: any }) {
+  const a = useAct(), [code, setCode] = useState(''), rc = me.reconnect, act = (x: string) => a.run(async () => { await api('POST', '/me/reconnect/' + x, {}); await loadMe(); toast(x === 'ok' ? 'Certo' : 'Acesso bloqueado'); });
+  return <>{me.limitedUntil && <Note><b>Sua conta voltou.</b> Por segurança, até {brTime(me.limitedUntil)} você vê só este grupo e não altera Pix, código nem confirma pagamentos.</Note>}
+    {me.needsCode && <Note action={<Btn busy={a.busy} onClick={() => a.run(async () => { setCode((await api('POST', '/me/code', { endOthers: false })).code); })}>Gerar</Btn>}>Gere um código pessoal novo para não perder o acesso de novo.</Note>}
+    {rc && <div className="box need" role="alert"><b>{rc.usedAt ? `Sua conta entrou em um aparelho novo` : `${rc.by} criou um link para entrar na sua conta`}</b><p className="mute">{rc.usedAt ? `Pelo link que ${rc.by} criou no grupo ${rc.group}, em ${brTime(rc.usedAt)}.` : `É para quem perdeu o código, no grupo ${rc.group}.`} Foi você que pediu?</p><div className="grid2"><Btn disabled={a.busy} onClick={() => act('ok')}>Fui eu</Btn><Btn kind="danger" disabled={a.busy} onClick={() => act('bloquear')}>Não, bloquear</Btn></div></div>}{a.msg}
+    {code && <CodeSheet renewed code={code} onClose={() => { setCode(''); void loadMe(); }} />}</>;
+}
+/** Chegou um comprovante pelo compartilhar do Android: escolhe a qual dívida ele pertence. */
+export function ReceiptInbox() {
+  const me = useEntry<any>('me').data, h = useData<any>('home', '/home'), [f, setF] = useState<File | null | undefined>();
+  useEffect(() => { void received().then(setF); }, []);
+  const ds = (h.data?.debts ?? []).filter((d: any) => d.debtor === me.id && d.cents - d.pending > 0), url = useMemo(() => (f?.type.startsWith('image/') ? URL.createObjectURL(f) : ''), [f]);
+  return <main id="conteudo" tabIndex={-1}><Head title="Enviar comprovante" />{f === undefined || !h.data ? <Skeleton /> : !f ? <Empty title="Nenhum comprovante recebido" action={<Btn onClick={() => go('/', true)}>Ir para o início</Btn>}>Não consegui receber o arquivo. Abra a dívida, toque em Pagar e anexe por lá.</Empty> : <div className="stack">
+    {url ? <img className="photo" style={{ maxHeight: 200 }} src={url} alt="Comprovante recebido" /> : <Note>{f.name}</Note>}
+    {!ds.length ? <Empty title="Você não tem dívida em aberto">Não há a quem enviar este comprovante.</Empty> : <Section title="Para quem foi este pagamento?"><div className="list">{ds.map((d: any) => <Link key={d.groupId + d.creditor} className="item" to={`/g/${d.groupId}/acertos?comprovante=${d.creditor}`}><span className="grow"><b>{d.creditorName}</b><small>{h.data.groups.find((g: any) => g.id === d.groupId)?.name}</small></span><b>{brl(d.cents - d.pending)}</b><ChevronRight size={18} aria-hidden /></Link>)}</div></Section>}
+    <Btn kind="text" onClick={async () => { await clearReceived(); go('/', true); }}>Descartar comprovante</Btn></div>}</main>;
+}
+function JoinSheet({ onClose }: { onClose: () => void }) {
+  const [t, setT] = useState(''), k = /convite\/([\w-]{20,})/.exec(t)?.[1];
+  return <Sheet title="Entrar em um grupo" onClose={onClose} foot={<Btn kind="main" disabled={!k} onClick={() => go('/convite/' + k)}>Abrir convite</Btn>}><Text label="Link do convite" value={t} onChange={setT} placeholder="Cole aqui o link que mandaram" autoComplete="off" error={t.trim() && !k ? 'Este link não parece um convite do Quites.' : undefined} /></Sheet>;
 }
 
 // ---------- início ----------
@@ -54,9 +92,10 @@ export function TopBar({ me }: { me: any }) {
     <Link to="/perfil" className="icon" aria-label="Meu perfil"><CircleUserRound size={22} aria-hidden /></Link></div>;
 }
 export function Equals({ owe, get, to }: { owe: number; get: number; to: (k: 'devo' | 'receber') => void }) {
+  const nOwe = useCount(owe), nGet = useCount(get);
   const max = Math.max(owe, get), w = (v: number) => (max ? `${Math.max(v ? 3 : 0, (v / max) * 100)}%` : '100%');
-  return <div className="equals"><button onClick={() => to('devo')} data-testid="devo"><span className="t"><span>Devo <ChevronRight size={17} aria-hidden /></span><b>{brl(owe)}</b></span><span className="b" aria-hidden><i style={{ width: w(owe) }} /></span></button>
-    <button className="in" onClick={() => to('receber')} data-testid="receber"><span className="t"><span>Tenho a receber <ChevronRight size={17} aria-hidden /></span><b>{brl(get)}</b></span><span className="b" aria-hidden><i style={{ width: w(get) }} /></span></button></div>;
+  return <div className="equals"><button onClick={() => to('devo')} data-testid="devo"><span className="t"><span>Devo <ChevronRight size={17} aria-hidden /></span><b>{brl(nOwe)}</b></span><span className="b" aria-hidden><i style={{ width: w(owe) }} /></span></button>
+    <button className="in" onClick={() => to('receber')} data-testid="receber"><span className="t"><span>Tenho a receber <ChevronRight size={17} aria-hidden /></span><b>{brl(nGet)}</b></span><span className="b" aria-hidden><i style={{ width: w(get) }} /></span></button></div>;
 }
 export const signed = (c: number) => (c > 0 ? '+ ' : c < 0 ? '- ' : '') + brl(Math.abs(c));
 export function StaleNote({ at, error }: { at?: number; error?: string }) {
@@ -64,22 +103,22 @@ export function StaleNote({ at, error }: { at?: number; error?: string }) {
   return <Note kind="off">{on ? error : 'Sem conexão.'}{at ? ` Mostrando os dados de ${brTime(new Date(at).toISOString())}.` : ''}</Note>;
 }
 export function Home() {
-  const me = useEntry<any>('me').data, h = useData<any>('home', '/home'), q = useQueue(), [k, setK] = useState<null | 'devo' | 'receber' | 'saldo'>(null);
+  const me = useEntry<any>('me').data, h = useData<any>('home', '/home'), q = useQueue(), [k, setK] = useState<null | 'devo' | 'receber' | 'saldo'>(null), [join, setJoin] = useState(false);
   if (!me) return null;
   const t = h.data ? totals(h.data.debts, me.id) : null, every = h.data?.groups ?? [], groups = every.filter((g: any) => !g.archived), old = every.filter((g: any) => g.archived), trash = h.data?.trash ?? [], a = useAct(), stuck = q.find((x) => x.state === 'erro' || x.state === 'revisar'), lost = stuck && h.data && !every.some((g: any) => g.id === stuck.groupId);
   const row = (g: any) => { const x = totals(h.data.debts.filter((d: any) => d.groupId === g.id), me.id); return <Link key={g.id} to={'/g/' + g.id} className="item"><span className="cat"><Users size={19} aria-hidden /></span><span className="grow"><b>{g.name}</b><small>{g.active ? `${g.people} ${g.people === 1 ? 'pessoa' : 'pessoas'}, ${brl(g.spent)} gastos` : 'Você saiu deste grupo'}</small>{g.status !== 'ativo' && <span className={'tag ' + (g.status === 'quitado' ? 'ok' : '')}>{g.status === 'quitado' ? 'Quitado' : 'Em acerto final'}</span>}</span>
             <span className="val">{x.owe > 0 && <span><small>Devo</small><b>{brl(x.owe)}</b></span>}{x.get > 0 && <span><small>A receber</small><b className="green">{brl(x.get)}</b></span>}{!x.owe && !x.get && <small>Sem dívidas</small>}</span></Link>; };
   return <main id="conteudo" tabIndex={-1}><TopBar me={me} />
-    <div className="stack-s" style={{ marginTop: 8 }}><StaleNote at={h.at} error={h.data ? h.error : undefined} />
+    <div className="stack-s" style={{ marginTop: 8 }}><StaleNote at={h.at} error={h.data ? h.error : undefined} /><AccountNotes me={me} />
       {stuck && (lost ? <Note kind="warn" action={<Btn onClick={() => dequeue(stuck.clientId)}>Descartar</Btn>}>"{stuck.body.description}", lançado sem internet, é de um grupo que não existe mais.</Note> : <Note kind="warn" action={<Btn onClick={() => go('/g/' + stuck.groupId)}>Ver</Btn>}>Um lançamento feito sem internet precisa da sua revisão.</Note>)}
-      {!me.pix && t && t.get > 0 && <Note action={<Btn onClick={() => go('/perfil')}>Cadastrar</Btn>}>Cadastre seu Pix para receber.</Note>}</div>
+      {!me.pix && !me.limitedUntil && t && t.get > 0 && <Note action={<Btn onClick={() => go('/perfil')}>Cadastrar</Btn>}>Cadastre seu Pix para receber.</Note>}</div>
     {!h.data ? (h.error ? <Note kind="warn" action={<Btn onClick={h.reload}>Tentar de novo</Btn>}>{h.error}</Note> : <Skeleton />) : <>
       {every.length > 0 && <><Equals owe={t!.owe} get={t!.get} to={setK} />
         <button className="net" onClick={() => setK('saldo')} data-testid="saldo"><span>Saldo líquido<small style={{ display: 'block' }}>O que sobra se tudo for acertado</small></span><b>{signed(t!.net)}</b></button></>}
       <Section title="Meus grupos" action={groups.length > 0 && <Link to="/novo" className="link"><Plus size={18} aria-hidden />Novo grupo</Link>}>
         {!groups.length ? <Empty title="Nenhum grupo ainda" action={<Btn kind="main" onClick={() => go('/novo')}><Plus size={18} aria-hidden />Criar grupo</Btn>}>Crie um grupo e mande o convite. Se alguém já criou, abra o link que mandaram para você.</Empty>
           : <div className="list">{groups.map(row)}</div>}
-      </Section>
+        {!me.limitedUntil && <Btn kind="text" onClick={() => setJoin(true)}>Tenho um convite</Btn>}</Section>{join && <JoinSheet onClose={() => setJoin(false)} />}
       {old.length > 0 && <details style={{ marginTop: 20 }}><summary>Arquivados ({old.length}) <ChevronDown size={18} aria-hidden /></summary><div className="list">{old.map(row)}</div></details>}
       {trash.length > 0 && <details style={{ marginTop: 8 }}><summary>Excluídos ({trash.length}) <ChevronDown size={18} aria-hidden /></summary><p className="mute">Somem de vez 30 dias depois da exclusão.</p><div className="list">{trash.map((g: any) => <div className="item" key={g.id}><span className="grow"><b>{g.name}</b><small>Excluído por {g.by} em {br(new Date(g.deletedAt).toISOString())}</small></span><Btn busy={a.busy} onClick={() => a.run(async () => { await api('POST', `/groups/${g.id}/restore`, {}); await loadHome(); toast('Grupo de volta'); })}>Trazer de volta</Btn></div>)}</div>{a.msg}</details>}</>}
     {k && h.data && <Sheet title={{ devo: 'O que devo', receber: 'O que tenho a receber', saldo: 'Saldo líquido' }[k]} onClose={() => setK(null)}>
@@ -154,7 +193,7 @@ export function Profile() {
     {sheet === 'pix' && <Sheet title="Pix para receber" onClose={() => setSheet(null)}><PixForm onDone={() => setSheet(null)} /></Sheet>}
     {sheet === 'cod' && !code && <Sheet title="Gerar novo código?" onClose={() => setSheet(null)} foot={<Btn kind="main" busy={a.busy} onClick={() => a.run(async () => { const r = await api('POST', '/me/code', { endOthers: end }); setCode(r.code); await loadMe(); await s.reload(); })}>Gerar código</Btn>}><p>O código atual para de funcionar na hora.</p><Switch label="Sair dos outros aparelhos" hint="Recomendado se alguém viu seu código" on={end} onChange={setEnd} />{a.msg}</Sheet>}
     {code && <CodeSheet renewed code={code} onClose={() => { setCode(''); setSheet(null); }} />}
-    {sheet === 'sair' && <Sheet title="Sair deste aparelho?" onClose={() => setSheet(null)} foot={<Btn kind="danger" busy={a.busy} onClick={() => a.run(async () => { const r = await navigator.serviceWorker?.getRegistration(); const x = await r?.pushManager?.getSubscription().catch(() => null); if (x) await api('POST', '/push/remove', { endpoint: x.endpoint }).catch(() => {}); await api('POST', '/logout', {}); await wipe(); await put('me', null); go('/', true); })}>Sair</Btn>}><p>Você vai precisar do seu código pessoal para voltar. Se não guardou, gere um novo antes.</p>{q.length > 0 && <Note kind="warn">{q.length === 1 ? 'Há 1 lançamento que ainda não foi enviado. Ele será apagado.' : `Há ${q.length} lançamentos que ainda não foram enviados. Eles serão apagados.`}</Note>}{a.msg}</Sheet>}
+    {sheet === 'sair' && <Sheet title="Sair deste aparelho?" onClose={() => setSheet(null)} foot={<Btn kind="danger" busy={a.busy} onClick={() => a.run(async () => { const r = await navigator.serviceWorker?.getRegistration(); const x = await r?.pushManager?.getSubscription().catch(() => null); if (x) await api('POST', '/push/remove', { endpoint: x.endpoint }).catch(() => {}); await api('POST', '/logout', {}); await wipe(); await clearReceived(); await put('me', null); go('/', true); })}>Sair</Btn>}><p>Você vai precisar do seu código pessoal para voltar. Se não guardou, gere um novo antes.</p>{q.length > 0 && <Note kind="warn">{q.length === 1 ? 'Há 1 lançamento que ainda não foi enviado. Ele será apagado.' : `Há ${q.length} lançamentos que ainda não foram enviados. Eles serão apagados.`}</Note>}{a.msg}</Sheet>}
   </main>;
 }
 
@@ -162,5 +201,5 @@ export function InviteSheet({ g, onClose }: { g: any; onClose: () => void }) {
   const a = useAct(), inv = g.invites[0], url = inv ? `${location.origin}/convite/${inv.token}` : '';
   useEffect(() => { if (!inv) void a.run(async () => { await api('POST', `/groups/${g.id}/invites`, {}); await load('g:' + g.id, '/groups/' + g.id); }); }, []);
   const text = `Entre no grupo "${g.name}" no Quites para dividirmos as despesas: ${url}`;
-  return <Sheet title="Convidar para o grupo" onClose={onClose}><p>Quem abrir o link entra com o próprio nome, sem cadastro.</p>{a.msg}{inv ? <><div className="pixcode" data-testid="convite">{url}</div><div className="grid2"><CopyBtn text={url} ok="Link copiado">Copiar link</CopyBtn><Btn kind="main" onClick={() => (navigator.share ? navigator.share({ text }).catch(() => {}) : window.open('https://wa.me/?text=' + encodeURIComponent(text), '_blank', 'noopener'))}><Share2 size={17} aria-hidden />Compartilhar</Btn></div><p className="hint">Vale até {br(new Date(inv.expiresAt).toISOString())}. Você pode revogar o link nos ajustes do grupo.</p></> : !a.error && <Skeleton n={2} />}</Sheet>;
+  return <Sheet title="Convidar para o grupo" onClose={onClose}><p>Mostre o QR Code para quem está do lado. É só apontar a câmera do celular.</p>{a.msg}{inv ? <><QR text={url} label="QR Code do convite" /><p>Quem está longe entra pelo link:</p><div className="pixcode" data-testid="convite">{url}</div><div className="grid2"><CopyBtn text={url} ok="Link copiado">Copiar link</CopyBtn><Btn kind="main" onClick={() => (navigator.share ? navigator.share({ text }).catch(() => {}) : window.open('https://wa.me/?text=' + encodeURIComponent(text), '_blank', 'noopener'))}><Share2 size={17} aria-hidden />Compartilhar</Btn></div><p className="hint">Vale até {br(new Date(inv.expiresAt).toISOString())}. Você pode revogar o link nos ajustes do grupo.</p></> : !a.error && <Skeleton n={2} />}</Sheet>;
 }

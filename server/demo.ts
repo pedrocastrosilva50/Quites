@@ -44,7 +44,7 @@ export async function clearDemo(db: DB) {
     const [mix] = await t.q('SELECT count(*)::int AS n FROM members m JOIN groups g ON g.id=m.group_id JOIN users u ON u.id=m.user_id WHERE g.is_demo<>u.is_demo');
     if (mix.n) throw new Error('Há pessoas reais em grupos de demonstração (ou o contrário). Nada foi apagado.');
     const n = await eraseGroups(t, (await t.q('SELECT id FROM groups WHERE is_demo')).map((r) => r.id)), U = 'IN (SELECT id FROM users WHERE is_demo)';
-    for (const x of ['notifications', 'push_subs', 'sessions']) await t.q(`DELETE FROM ${x} WHERE user_id ${U}`);
+    for (const x of ['notifications', 'push_subs', 'sessions', 'reconnects']) await t.q(`DELETE FROM ${x} WHERE user_id ${U}`);
     return { groups: n, users: (await t.q('DELETE FROM users WHERE is_demo RETURNING id')).length };
   });
 }
