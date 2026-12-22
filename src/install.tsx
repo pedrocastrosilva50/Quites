@@ -1,7 +1,7 @@
 /** Guia para colocar o Quites na tela inicial. Aparece uma vez por aparelho, só no celular e só fora do app instalado. */
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { Copy, Ellipsis, EllipsisVertical, KeyRound, Menu, Share, Smartphone, SquarePlus } from 'lucide-react';
-import { api, loadMe } from './data.ts';
+import { useEffect, useState, useSyncExternalStore, type ReactNode, type FormEvent } from 'react';
+import { Copy, Ellipsis, EllipsisVertical, KeyRound, Menu, Share, Smartphone, SquarePlus, NotebookPen } from 'lucide-react';
+import { api, loadMe, useEntry } from './data.ts';
 import { Btn, copy, CopyBtn, Mark, Note, Sheet, toast, useAct } from './ui.tsx';
 
 const ua = navigator.userAgent;
@@ -28,11 +28,34 @@ const seen = () => { try { localStorage.setItem(KEY, '1'); } catch { /* sem arma
 
 const Step = ({ n, icon, children }: { n: number; icon: ReactNode; children: ReactNode }) => <li className="passo"><span className="n" aria-hidden>{n}</span><p>{children}</p><span className="ic" aria-hidden>{icon}</span></li>;
 
+/** Formas de não perder o código. Um site não grava nas notas sozinho: a pessoa escolhe onde guardar. */
+export function CodeKeep({ code, user }: { code: string; user?: { id: string; name: string } }) {
+  const me = useEntry<any>('me').data, [sent, setSent] = useState(false), u = user ?? me;
+  // O final do identificador separa duas contas com o mesmo nome: sem ele, o cofre trocaria o código de uma pelo da outra.
+  const who = u ? `${u.name} (${u.id.slice(-4)})` : 'Quites';
+  const share = () => navigator.share({ title: 'Meu código do Quites', text: `Meu código do Quites: ${code}\nPara entrar, abra ${location.origin} e toque em Já tenho um código.\nNão mande para ninguém: quem tem o código entra como você.` }).catch((e) => { if (e?.name !== 'AbortError') void copy(code, 'Código copiado. Cole nas suas notas.'); });
+  const keep = (e: FormEvent) => {
+    e.preventDefault();
+    const Cred = (window as any).PasswordCredential;
+    try { if (Cred) void navigator.credentials.store(new Cred({ id: who, password: code, name: who })).catch(() => {}); } catch { /* o navegador não deixou; o aviso abaixo orienta */ }
+    history.replaceState(history.state, ''); setSent(true); // o envio do formulário é o que faz o iPhone oferecer salvar
+  };
+  return <div className="stack">
+    {isPhone && typeof navigator.share === 'function' && <Btn kind="main" className="full" onClick={share}><NotebookPen size={18} aria-hidden />Salvar nas notas</Btn>}
+    <CopyBtn text={code} ok="Código copiado">Copiar código</CopyBtn>
+    {!sent ? <form onSubmit={keep} method="post" className="stack">
+      <input className="sr" name="username" autoComplete="username" value={who} readOnly tabIndex={-1} aria-hidden />
+      <input className="sr" type="password" name="password" autoComplete="new-password" value={code} readOnly tabIndex={-1} aria-hidden />
+      <Btn type="submit"><KeyRound size={17} aria-hidden />Guardar como senha</Btn>
+    </form> : <p className="hint" role="status">Se o celular perguntar, toque em salvar. Se não aparecer nada, guarde nas notas ou copie o código.</p>}
+  </div>;
+}
+
 /** O iPhone guarda o app instalado separado do Safari, então pode ser preciso entrar com o código. */
 function CodeHelp({ why }: { why: string }) {
   const [code, setCode] = useState(''), [ask, setAsk] = useState(false), a = useAct();
   return <div className="box"><div className="row"><KeyRound size={20} aria-hidden /><b className="grow">Tenha seu código pessoal à mão</b></div><p className="mute">{why} Use o código, não o nome, para continuar com os mesmos grupos.</p>
-    {code ? <><div className="code">{code}</div><CopyBtn text={code} ok="Código copiado">Copiar código</CopyBtn></>
+    {code ? <><div className="code">{code}</div><CodeKeep code={code} /></>
       : !ask ? <Btn kind="text" onClick={() => setAsk(true)}>Não guardei meu código</Btn>
         : <><p>Vou gerar um novo. O código antigo deixa de funcionar, e seus aparelhos continuam conectados.</p><Btn busy={a.busy} onClick={() => a.run(async () => { const r = await api('POST', '/me/code', { endOthers: false }); setCode(r.code); await copy(r.code, 'Código copiado'); void loadMe(); })}>Gerar e copiar</Btn></>}{a.msg}</div>;
 }

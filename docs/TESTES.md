@@ -6,7 +6,7 @@ Executados em 22/12/2026, Node 22, Chromium. "Celular" é 390 x 844 com toque; "
 |---|---|---|
 | Cálculos e API, banco embutido | `npm test` | 65 de 65 |
 | Cálculos e API, PostgreSQL 16 | `TEST_DATABASE_URL=postgres://... npm test` | 65 de 65 |
-| Interface, build de produção | `npm run test:e2e` | 21 de 21 |
+| Interface, build de produção | `npm run test:e2e` | 22 de 22 |
 
 | Caso | Tipo | O que foi conferido |
 |---|---|---|
@@ -28,6 +28,7 @@ Também passaram: acessibilidade automática (axe, WCAG 2.2 AA) em 14 telas, nos
 
 - **Claude de verdade e pesquisa na internet:** exigem chave paga. A qualidade das respostas e dos preços não foi avaliada.
 - **Pagamento Pix em um banco:** o código segue o manual e o exemplo oficial, mas nenhum app de banco foi usado. Faça o primeiro teste com um valor pequeno.
+- **Salvar o código:** o teste usa o compartilhar e o cofre de senhas simulados. O aviso "salvar senha?" do iPhone e do Android ainda precisa ser conferido em um celular de verdade.
 - **Compartilhar do Android:** o recebimento foi testado com o service worker real no navegador. A lista de apps do Android e o Nubank não foram testados.
 - **Leitura de notas reais:** papel amassado, sombra e letra apagada devem reduzir o acerto. O valor é sempre editável.
 

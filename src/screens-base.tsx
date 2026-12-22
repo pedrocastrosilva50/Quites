@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Bell, ChevronDown, ChevronRight, CircleUserRound, Plus, Share2, ShieldCheck, Smartphone, Users } from 'lucide-react';
 import { api, clearCache, dequeue, load, loadHome, loadMe, put, useData, useEntry, useOnline, useQueue, wipe } from './data.ts';
 import { brl, Btn, Chip, DateIn, CopyBtn, Empty, go, Head, Link, Mark, Note, Section, Select, Sheet, Skeleton, Switch, Text, toast, useAct } from './ui.tsx';
-import { InstallSheet, isApple, isInstalled, isPhone } from './install.tsx';
+import { CodeKeep, InstallSheet, isApple, isInstalled, isPhone } from './install.tsx';
 import { totals } from './group.ts';
 import { useCount } from './motion.ts';
 import { QR } from './qr.tsx';
@@ -11,22 +11,22 @@ import { CATEGORIES, FEATURES, GROUP_TYPES, PRESETS, type Feature, type GroupTyp
 import { br, brTime } from '../shared/dates.ts';
 
 // ---------- entrada ----------
-export function CodeSheet({ code, onClose, renewed }: { code: string; onClose: () => void; renewed?: boolean }) {
+export function CodeSheet({ code, onClose, renewed, user }: { code: string; onClose: () => void; renewed?: boolean; user?: { id: string; name: string } }) {
   return <Sheet title={renewed ? 'Seu novo código' : 'Guarde seu código pessoal'} onClose={onClose} foot={<Btn kind="main" className="full" onClick={onClose}>Já guardei</Btn>}>
-    <p>{renewed ? 'O código antigo deixou de funcionar.' : 'Ele abre sua conta em outro aparelho, com os mesmos grupos e valores.'} Não mostre a ninguém: quem tem o código entra como você.</p>
+    <p>{renewed ? 'O código antigo deixou de funcionar, mesmo que esteja salvo no celular. Guarde este no lugar.' : 'Ele abre sua conta em outro aparelho, com os mesmos grupos e valores.'} Não mostre a ninguém: quem tem o código entra como você.</p>
     <div className="code" data-testid="codigo">{code}</div>
-    <CopyBtn text={code} ok="Código copiado">Copiar código</CopyBtn>
+    <CodeKeep code={code} user={user} />
     <p className="hint">Por segurança, ele aparece só agora. Se perder, gere outro no seu perfil enquanto estiver conectado.</p></Sheet>;
 }
 export function Entry({ token }: { token?: string }) {
   const me = useEntry<any>('me').data;
-  const [mode, setMode] = useState<'novo' | 'codigo'>(() => (isInstalled() ? 'codigo' : 'novo')), [name, setName] = useState(''), [code, setCode] = useState(''), [fresh, setFresh] = useState<string | null>(null), [next, setNext] = useState('/');
-  const [inv, setInv] = useState<any>(null), [invErr, setInvErr] = useState(''), a = useAct();
+  const [mode, setMode] = useState<'novo' | 'codigo'>(() => (isInstalled() ? 'codigo' : 'novo')), [name, setName] = useState(''), [code, setCode] = useState(''), [fresh, setFresh] = useState<{ code: string; user: { id: string; name: string } } | null>(null), [next, setNext] = useState('/');
+  const [inv, setInv] = useState<any>(null), [invErr, setInvErr] = useState(''), [show, setShow] = useState(false), link = code.includes('/voltar/'), a = useAct();
   useEffect(() => { if (token) api('GET', '/invites/' + token).then(setInv, (e) => setInvErr(e.message)); }, [token]);
   const join = async () => (token && !invErr ? '/g/' + (await api('POST', `/invites/${token}/join`, {})).id : '/');
   const submit = (e: any) => { e.preventDefault(); const back = /voltar\/([\w-]{20,})/.exec(code)?.[1]; if (mode === 'codigo' && back) return go('/voltar/' + back); void a.run(async () => {
     if (mode === 'codigo') { await api('POST', '/recover', { code }); const to = await join(); await clearCache(); await loadMe(); await loadHome(); go(to, true); }
-    else { const r = await api('POST', '/session', { name }); await clearCache(); setFresh(r.code); setNext(await join()); }
+    else { const r = await api('POST', '/session', { name }); await clearCache(); setFresh(r); setNext(await join()); }
   }); };
   const enter = () => void a.run(async () => { const to = await join(); await loadHome(); go(to, true); });
   return <main id="conteudo" tabIndex={-1} style={{ maxWidth: 480 }}>
@@ -39,7 +39,9 @@ export function Entry({ token }: { token?: string }) {
         : <form className="stack" onSubmit={submit}>
           {isInstalled() && mode === 'codigo' && <Note><b>Já usava o Quites no navegador?</b><br />Entre com seu código pessoal para continuar com os mesmos grupos. Entrar com o nome cria uma pessoa nova.</Note>}
           {mode === 'novo' ? <Text label="Seu nome" hint="É assim que o grupo vai ver você." value={name} onChange={setName} autoComplete="given-name" maxLength={40} required />
-            : <Text label="Seu código pessoal" value={code} onChange={setCode} autoComplete="off" autoCapitalize="characters" spellCheck={false} placeholder="XXXX-XXXX-XXXX-XXXX-XXXX" required />}
+            : <><input className="sr" name="username" autoComplete="username" tabIndex={-1} aria-hidden />
+              <Text label="Seu código pessoal" name="password" type={show || link ? 'text' : 'password'} value={code} onChange={setCode} autoComplete={link ? 'off' : 'current-password'} autoCapitalize="characters" spellCheck={false} placeholder="XXXX-XXXX-XXXX-XXXX-XXXX" required />
+              {!link && <Btn kind="text" onClick={() => setShow(!show)}>{show ? 'Esconder código' : 'Mostrar código'}</Btn>}</>}
           <Btn kind="main" type="submit" busy={a.busy}>{mode === 'codigo' ? 'Abrir minha conta' : inv ? 'Entrar no grupo' : 'Começar'}</Btn>
           <Btn kind="text" onClick={() => { a.clear(); setMode(mode === 'novo' ? 'codigo' : 'novo'); }}>{mode === 'novo' ? 'Já tenho um código' : isInstalled() ? 'É minha primeira vez' : 'Entrar com meu nome'}</Btn>
         </form>}
@@ -47,7 +49,7 @@ export function Entry({ token }: { token?: string }) {
       {token && !me && isApple && !isInstalled() && <Note action={<CopyBtn text={location.href} ok="Convite copiado">Copiar</CopyBtn>}><b>Já tem o Quites na tela inicial?</b> Copie o convite, abra o app e toque em Tenho um convite.</Note>}
       {!token && !me && <p className="hint">Recebeu um convite? Abra o link que mandaram para você.</p>}
     </div>
-    {fresh && <CodeSheet code={fresh} onClose={() => { void Promise.all([loadMe(), loadHome()]).then(() => go(next, true)); }} />}
+    {fresh && <CodeSheet code={fresh.code} user={fresh.user} onClose={() => { void Promise.all([loadMe(), loadHome()]).then(() => go(next, true)); }} />}
   </main>;
 }
 
